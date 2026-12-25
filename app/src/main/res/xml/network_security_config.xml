@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Cleartext HTTP is permitted only to the target router on the home LAN.
+    Everything else stays HTTPS-only. When the real H188A client lands, add
+    the router's LAN address here if Ahmed's router is not at 192.168.1.1;
+    never broaden this to usesCleartextTraffic="true".
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">192.168.1.1</domain>
+    </domain-config>
+</network-security-config>

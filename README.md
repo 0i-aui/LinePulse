@@ -54,12 +54,18 @@ app/src/main/java/com/ahmedsameh/routerh188a/
 يتطلب JDK 17 وAndroid SDK (منصة 35):
 
 ```bash
+./gradlew testDebugUnitTest
 ./gradlew assembleDebug
 # APK: app/build/outputs/apk/debug/app-debug.apk
 ```
 
-أو من GitHub Actions: كل push/pull request على `main` يبني debug APK
-ويرفعه كـartifact (انظر `.github/workflows/android.yml`).
+أو من GitHub Actions: كل push/pull request على `main` يشغّل اختبارات
+الوحدة (`testDebugUnitTest`)، ثم يبني debug APK ويرفعه كـartifact
+(انظر `.github/workflows/android.yml`).
+
+اتصال HTTP الفعلي (عند ربط العميل الحقيقي) مسموح فقط لعنوان الراوتر على
+الشبكة المحلية `192.168.1.1` عبر `network_security_config.xml` — لا يوجد
+cleartext عام للتطبيق كله.
 
 ## الخطوات التالية
 

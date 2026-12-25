@@ -19,14 +19,17 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.ahmedsameh.routerh188a.data.RouterClient
 import com.ahmedsameh.routerh188a.data.RouterSnapshot
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 /**
@@ -40,11 +43,25 @@ import kotlinx.coroutines.launch
 @Composable
 fun RouterDashboard(client: RouterClient) {
     var snapshot by remember { mutableStateOf<RouterSnapshot?>(null) }
+    var isLoading by remember { mutableStateOf(true) }
+    var loadError by remember { mutableStateOf<String?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
+    var refreshKey by remember { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
 
-    LaunchedEffect(client) {
-        snapshot = client.snapshot()
+    LaunchedEffect(client, refreshKey) {
+        isLoading = true
+        loadError = null
+        try {
+            snapshot = client.snapshot()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            snapshot = null
+            loadError = e.message ?: "تعذر تحميل بيانات الراوتر."
+        } finally {
+            isLoading = false
+        }
     }
 
     Scaffold(
@@ -75,6 +92,29 @@ fun RouterDashboard(client: RouterClient) {
                 }
             }
 
+            loadError?.let { error ->
+                item {
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(16.dp)) {
+                            Text(
+                                text = "تعذر تحميل بيانات الراوتر: $error",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                            Button(
+                                onClick = { refreshKey++ },
+                                enabled = !isLoading,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 12.dp),
+                            ) {
+                                Text("إعادة المحاولة")
+                            }
+                        }
+                    }
+                }
+            }
+
             notice?.let { text ->
                 item {
                     Card(modifier = Modifier.fillMaxWidth()) {
@@ -91,7 +131,7 @@ fun RouterDashboard(client: RouterClient) {
                 SectionCard("حالة الراوتر") {
                     val data = snapshot
                     if (data == null) {
-                        Text("جارٍ التحميل…")
+                        Text(if (isLoading) "جارٍ التحميل…" else "لا توجد بيانات لعرضها حاليًا.")
                     } else {
                         LabelValue("الموديل", data.status.model)
                         LabelValue("الفيرموير", data.status.firmware)
@@ -237,16 +277,22 @@ private fun LabelValue(label: String, value: String) {
         modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Text(
             text = label,
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
         Text(
             text = value,
             style = MaterialTheme.typography.bodyMedium,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
         )
     }
 }
