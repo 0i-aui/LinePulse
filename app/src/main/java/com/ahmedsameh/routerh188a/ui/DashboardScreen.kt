@@ -15,15 +15,19 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.Dns
+import androidx.compose.material.icons.filled.Lan
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Refresh
@@ -31,6 +35,7 @@ import androidx.compose.material.icons.filled.Router
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Warning
@@ -76,7 +81,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -87,10 +94,12 @@ import androidx.compose.ui.unit.dp
 import com.ahmedsameh.routerh188a.BuildConfig
 import com.ahmedsameh.routerh188a.data.ConnectedDevice
 import com.ahmedsameh.routerh188a.data.DnsPresets
+import com.ahmedsameh.routerh188a.data.NetworkValidators
 import com.ahmedsameh.routerh188a.data.RouterClient
 import com.ahmedsameh.routerh188a.data.RouterConnectionSettings
 import com.ahmedsameh.routerh188a.data.RouterSnapshot
 import com.ahmedsameh.routerh188a.data.RouterStatus
+import com.ahmedsameh.routerh188a.data.ThemeMode
 import com.ahmedsameh.routerh188a.data.WifiUpdate
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -120,6 +129,13 @@ fun RouterDashboard(
         newPassword: String?,
         useDemoMode: Boolean,
     ) -> Unit = { _, _, _, _ -> },
+    onTestConnectionDraft: suspend (
+        gatewayIp: String,
+        username: String,
+        typedPassword: String?,
+        useDemoMode: Boolean,
+    ) -> Result<RouterStatus> = { _, _, _, _ -> client.testConnection() },
+    onThemeModeChange: (ThemeMode) -> Unit = {},
     onClearSavedPassword: () -> Unit = {},
 ) {
     var selectedTab by remember { mutableStateOf(RouterTab.OVERVIEW) }
@@ -129,8 +145,13 @@ fun RouterDashboard(
     var loadError by remember { mutableStateOf<String?>(null) }
     var refreshKey by remember { mutableIntStateOf(0) }
     var showRebootDialog by remember { mutableStateOf(false) }
+    var showReconnectDialog by remember { mutableStateOf(false) }
+    var showManualBlockDialog by remember { mutableStateOf(false) }
+    var manualMacInput by remember { mutableStateOf("") }
     var deviceToBlock by remember { mutableStateOf<ConnectedDevice?>(null) }
     var testResultMessage by remember { mutableStateOf<String?>(null) }
+    var hideSensitiveInfo by remember { mutableStateOf(true) }
+    var wifiSaveCount by remember { mutableIntStateOf(0) }
 
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -187,6 +208,107 @@ fun RouterDashboard(
             },
             dismissButton = {
                 TextButton(onClick = { deviceToBlock = null }) {
+                    Text("إلغاء")
+                }
+            },
+        )
+    }
+
+    if (showManualBlockDialog) {
+        val macValid = NetworkValidators.isValidMac(manualMacInput)
+        AlertDialog(
+            onDismissRequest = { showManualBlockDialog = false },
+            icon = { Icon(Icons.Default.Block, contentDescription = null) },
+            title = { Text("حظر جهاز يدويًا (MAC)") },
+            text = {
+                Column {
+                    Text(
+                        text = "أدخل عنوان MAC الخاص بالجهاز المراد حظره:",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    LtrTextField(
+                        value = manualMacInput,
+                        onValueChange = { manualMacInput = it },
+                        label = "AA:BB:CC:DD:EE:FF",
+                        isError = manualMacInput.isNotBlank() && !macValid,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val mac = manualMacInput.trim()
+                        showManualBlockDialog = false
+                        manualMacInput = ""
+                        scope.launch {
+                            isBusy = true
+                            client.setDeviceBlocked(mac, true)
+                                .onSuccess {
+                                    showMessage("تم حظر العنوان $mac")
+                                    refreshKey++
+                                }
+                                .onFailure { err ->
+                                    showMessage("تعذر الحظر: ${err.message ?: "خطأ"}")
+                                }
+                            isBusy = false
+                        }
+                    },
+                    enabled = macValid,
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                ) {
+                    Text("حظر")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    showManualBlockDialog = false
+                    manualMacInput = ""
+                }) {
+                    Text("إلغاء")
+                }
+            },
+        )
+    }
+
+    if (showReconnectDialog) {
+        AlertDialog(
+            onDismissRequest = { showReconnectDialog = false },
+            icon = { Icon(Icons.Default.Sync, contentDescription = null) },
+            title = { Text("إعادة ربط الإنترنت (تغيير IP)؟") },
+            text = {
+                Text(
+                    if (snapshot?.isMockData == true) {
+                        "أنت في وضع المعاينة التجريبي. سيتم محاكاة تغيير عنوان WAN IP فقط."
+                    } else {
+                        "سيتم فصل جلسة الإنترنت (PPPoE) وإعادة الاتصال خلال ~10 ثوانٍ للحصول على IP جديد دون إعادة تشغيل الراوتر بالكامل."
+                    },
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showReconnectDialog = false
+                        scope.launch {
+                            isBusy = true
+                            client.reconnectWan()
+                                .onSuccess {
+                                    showMessage("تم إرسال أمر إعادة ربط الإنترنت.")
+                                    refreshKey++
+                                }
+                                .onFailure { err ->
+                                    showMessage("تعذر إعادة الربط: ${err.message ?: "خطأ"}")
+                                }
+                            isBusy = false
+                        }
+                    },
+                ) {
+                    Text("إعادة الربط")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showReconnectDialog = false }) {
                     Text("إلغاء")
                 }
             },
@@ -269,6 +391,14 @@ fun RouterDashboard(
                 },
                 actions = {
                     IconButton(
+                        onClick = { hideSensitiveInfo = !hideSensitiveInfo },
+                    ) {
+                        Icon(
+                            imageVector = if (hideSensitiveInfo) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                            contentDescription = if (hideSensitiveInfo) "إظهار البيانات الحساسة" else "إخفاء البيانات الحساسة",
+                        )
+                    }
+                    IconButton(
                         onClick = { refreshKey++ },
                         enabled = !isLoading && !isBusy,
                     ) {
@@ -331,19 +461,24 @@ fun RouterDashboard(
                         snapshot = snapshot,
                         isLoading = isLoading,
                         loadError = loadError,
+                        hideSensitiveInfo = hideSensitiveInfo,
                         onRetry = { refreshKey++ },
                         onOpenSettings = { selectedTab = RouterTab.SETTINGS },
+                        onReconnectClick = { showReconnectDialog = true },
                         onRebootClick = { showRebootDialog = true },
                     )
 
                     RouterTab.WIFI -> WifiTab(
                         snapshot = snapshot,
                         isBusy = isBusy,
+                        saveSuccessCount = wifiSaveCount,
+                        onCopiedMessage = ::showMessage,
                         onSaveWifi = { update ->
                             scope.launch {
                                 isBusy = true
                                 client.updateWifi(update)
                                     .onSuccess {
+                                        wifiSaveCount++
                                         showMessage("تم تحديث إعدادات الواي فاي بنجاح.")
                                         refreshKey++
                                     }
@@ -358,6 +493,9 @@ fun RouterDashboard(
                     RouterTab.DEVICES_DNS -> DevicesAndDnsTab(
                         snapshot = snapshot,
                         isBusy = isBusy,
+                        hideSensitiveInfo = hideSensitiveInfo,
+                        onCopiedMessage = ::showMessage,
+                        onManualBlockClick = { showManualBlockDialog = true },
                         onToggleBlock = { device, block ->
                             if (block) {
                                 deviceToBlock = device
@@ -412,11 +550,11 @@ fun RouterDashboard(
                                 showMessage("تم حفظ الإعدادات وتحديث الاتصال.")
                             }
                         },
-                        onTestConnection = {
+                        onTestConnection = { ip, user, pass, demo ->
                             scope.launch {
                                 isBusy = true
                                 testResultMessage = null
-                                client.testConnection()
+                                onTestConnectionDraft(ip, user, pass, demo)
                                     .onSuccess { st: RouterStatus ->
                                         testResultMessage = "نجح الاتصال: ${st.model} (${st.firmware}) • وقت التشغيل ${st.uptime}"
                                     }
@@ -426,6 +564,7 @@ fun RouterDashboard(
                                 isBusy = false
                             }
                         },
+                        onThemeModeChange = onThemeModeChange,
                         onClearPassword = {
                             onClearSavedPassword()
                             showMessage("تم مسح كلمة السر المحفوظة.")
@@ -443,8 +582,10 @@ private fun OverviewTab(
     snapshot: RouterSnapshot?,
     isLoading: Boolean,
     loadError: String?,
+    hideSensitiveInfo: Boolean,
     onRetry: () -> Unit,
     onOpenSettings: () -> Unit,
+    onReconnectClick: () -> Unit,
     onRebootClick: () -> Unit,
 ) {
     LazyColumn(
@@ -545,6 +686,7 @@ private fun OverviewTab(
         }
 
         val data = snapshot ?: return@LazyColumn
+        val health = data.dsl.evaluateHealth()
 
         item {
             SectionCard(title = "حالة الراوتر") {
@@ -553,7 +695,11 @@ private fun OverviewTab(
                 LabelValue("الحالة", data.status.connectionState)
                 LabelValue("وقت التشغيل", data.status.uptime, ltrValue = true)
                 LabelValue("السيريال", data.status.serialNumber, ltrValue = true)
-                LabelValue("WAN IP", data.status.wanIpMasked, ltrValue = true)
+                LabelValue(
+                    "WAN IP",
+                    if (hideSensitiveInfo) data.status.wanIpMasked else data.status.wanIp,
+                    ltrValue = true,
+                )
             }
         }
 
@@ -579,16 +725,9 @@ private fun OverviewTab(
                     )
                 }
                 Spacer(Modifier.height(10.dp))
-                val snrQuality = when {
-                    data.dsl.noiseMarginDb >= 12.0 -> "ممتاز"
-                    data.dsl.noiseMarginDb >= 8.0 -> "جيد"
-                    data.dsl.noiseMarginDb >= 6.0 -> "مقبول"
-                    data.dsl.noiseMarginDb > 0.0 -> "ضعيف"
-                    else -> "--"
-                }
                 LabelValue("حالة الخط", data.dsl.lineStatus, ltrValue = true)
                 LabelValue("التعديل (Modulation)", data.dsl.modulation, ltrValue = true)
-                LabelValue("هامش الضوضاء (SNR تنزيل)", "${data.dsl.noiseMarginDb} dB ($snrQuality)", ltrValue = true)
+                LabelValue("هامش الضوضاء (SNR تنزيل)", "${data.dsl.noiseMarginDb} dB (${health.snrLabel})", ltrValue = true)
                 if (data.dsl.upstreamNoiseMarginDb > 0.0) {
                     LabelValue("هامش الضوضاء (SNR رفع)", "${data.dsl.upstreamNoiseMarginDb} dB", ltrValue = true)
                 }
@@ -598,6 +737,32 @@ private fun OverviewTab(
                 }
                 if (data.dsl.crcErrors > 0) {
                     LabelValue("أخطاء CRC", data.dsl.crcErrors.toString(), ltrValue = true)
+                }
+            }
+        }
+
+        item {
+            SectionCard(title = "تشخيص جودة الخط (${health.score}/100 • ${health.overallLabel})") {
+                LinearProgressIndicator(
+                    progress = { health.score / 100f },
+                    modifier = Modifier.fillMaxWidth(),
+                    color = when {
+                        health.score >= 85 -> MaterialTheme.colorScheme.tertiary
+                        health.score >= 60 -> MaterialTheme.colorScheme.primary
+                        else -> MaterialTheme.colorScheme.error
+                    },
+                )
+                Spacer(Modifier.height(10.dp))
+                LabelValue("تقييم SNR", health.snrLabel)
+                LabelValue("تقييم التوهين", health.attenuationLabel)
+                Spacer(Modifier.height(6.dp))
+                health.notes.forEach { note ->
+                    Text(
+                        text = "• $note",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 2.dp),
+                    )
                 }
             }
         }
@@ -616,18 +781,38 @@ private fun OverviewTab(
                 LabelValue("الأجهزة المتصلة", "$onlineCount / ${data.wifi.maxDevices}")
                 LabelValue("DNS الأساسي", data.primaryDns, ltrValue = true)
                 LabelValue("استهلاك الجلسة", formatUsage(data.usageTodayMb), ltrValue = true)
+                if (data.rxMb > 0 || data.txMb > 0) {
+                    LabelValue(
+                        "تفاصيل الاستهلاك",
+                        "↓ ${formatUsage(data.rxMb)}  •  ↑ ${formatUsage(data.txMb)}",
+                        ltrValue = true,
+                    )
+                }
             }
         }
 
         item {
-            Button(
-                onClick = onRebootClick,
+            Row(
                 modifier = Modifier.fillMaxWidth(),
-                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Icon(Icons.Default.PowerSettingsNew, contentDescription = null)
-                Spacer(Modifier.width(8.dp))
-                Text("إعادة تشغيل الراوتر")
+                OutlinedButton(
+                    onClick = onReconnectClick,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("تغيير IP")
+                }
+                Button(
+                    onClick = onRebootClick,
+                    modifier = Modifier.weight(1f),
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                ) {
+                    Icon(Icons.Default.PowerSettingsNew, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("إعادة التشغيل")
+                }
             }
         }
     }
@@ -638,9 +823,12 @@ private fun OverviewTab(
 private fun WifiTab(
     snapshot: RouterSnapshot?,
     isBusy: Boolean,
+    saveSuccessCount: Int,
+    onCopiedMessage: (String) -> Unit,
     onSaveWifi: (WifiUpdate) -> Unit,
 ) {
     val wifi = snapshot?.wifi
+    val clipboard = LocalClipboardManager.current
     var ssid by remember(wifi?.ssid) { mutableStateOf(wifi?.ssid ?: "") }
     var newPassword by remember { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(false) }
@@ -654,13 +842,22 @@ private fun WifiTab(
     }
     var ssid5g by remember(wifi?.ssid5g) { mutableStateOf(wifi?.ssid5g ?: "") }
     var enabled5g by remember(wifi?.enabled5g) { mutableStateOf(wifi?.enabled5g ?: false) }
+    var selectedChannel5g by remember(wifi?.channel5g) { mutableStateOf(wifi?.channel5g ?: "Auto") }
     var password5g by remember { mutableStateOf("") }
     var showPassword5g by remember { mutableStateOf(false) }
     var maxDevices by remember(wifi?.maxDevices) { mutableFloatStateOf((wifi?.maxDevices ?: 32).toFloat()) }
     var selectedSpeedLimit by remember(wifi?.speedLimitMbps) { mutableStateOf(wifi?.speedLimitMbps) }
 
+    LaunchedEffect(saveSuccessCount) {
+        if (saveSuccessCount > 0) {
+            newPassword = ""
+            password5g = ""
+        }
+    }
+
     val speedOptions: List<Int?> = listOf(null, 2, 5, 10, 15, 25)
-    val channelOptions = listOf("Auto", "1", "6", "11")
+    val channelOptions = listOf("Auto") + (1..13).map { it.toString() }
+    val channel5gOptions = listOf("Auto", "36", "40", "44", "48", "149", "153", "157", "161")
     val powerOptions = listOf(20, 40, 60, 80, 100)
 
     LazyColumn(
@@ -675,14 +872,14 @@ private fun WifiTab(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "تشغيل شبكة 2.4 GHz",
                             style = MaterialTheme.typography.bodyLarge,
                             fontWeight = FontWeight.Medium,
                         )
                         Text(
-                            text = "القناة الحالية: ${wifi?.channel ?: "Auto"} • قوة الإشارة: ${wifi?.signalPercent ?: 100}%",
+                            text = "القناة: ${wifi?.channel ?: "Auto"} • قوة الإشارة: ${wifi?.signalPercent ?: 100}%",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -749,11 +946,10 @@ private fun WifiTab(
                     fontWeight = FontWeight.Medium,
                 )
                 Spacer(Modifier.height(6.dp))
-                FlowRow(
+                LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    channelOptions.forEach { ch ->
+                    items(channelOptions) { ch ->
                         FilterChip(
                             selected = selectedChannel.equals(ch, ignoreCase = true),
                             onClick = { selectedChannel = ch },
@@ -781,6 +977,26 @@ private fun WifiTab(
                         )
                     }
                 }
+
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = {
+                        val qrPayload = if (newPassword.isNotEmpty()) {
+                            "WIFI:T:WPA;S:${ssid.trim()};P:$newPassword;H:$hiddenSsid;;"
+                        } else {
+                            "SSID: ${ssid.trim()}"
+                        }
+                        clipboard.setText(AnnotatedString(qrPayload))
+                        onCopiedMessage(
+                            if (newPassword.isNotEmpty()) "تم نسخ بيانات الواي فاي بصيغة QR" else "تم نسخ اسم الشبكة",
+                        )
+                    },
+                    enabled = ssid.isNotBlank(),
+                ) {
+                    Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (newPassword.isNotEmpty()) "نسخ بيانات الشبكة (QR)" else "نسخ اسم الشبكة")
+                }
             }
         }
 
@@ -799,7 +1015,7 @@ private fun WifiTab(
                                 fontWeight = FontWeight.Medium,
                             )
                             Text(
-                                text = "مناسبة للألعاب والبث القريب من الراوتر",
+                                text = "مناسبة للألعاب والبث القريب • القناة: ${wifi?.channel5g ?: "Auto"}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -842,6 +1058,26 @@ private fun WifiTab(
                         },
                         modifier = Modifier.fillMaxWidth(),
                     )
+
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = "قناة 5 GHz",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        items(channel5gOptions) { ch ->
+                            FilterChip(
+                                selected = selectedChannel5g.equals(ch, ignoreCase = true),
+                                onClick = { selectedChannel5g = ch },
+                                enabled = enabled5g,
+                                label = { Text(if (ch == "Auto") "تلقائي" else "Ch $ch") },
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -915,6 +1151,7 @@ private fun WifiTab(
                             ssid5g = ssid5g.takeIf { it.isNotBlank() },
                             password5g = password5g.takeIf { it.isNotEmpty() },
                             enabled5g = enabled5g,
+                            channel5g = selectedChannel5g,
                         ),
                     )
                 },
@@ -932,9 +1169,13 @@ private fun WifiTab(
 private fun DevicesAndDnsTab(
     snapshot: RouterSnapshot?,
     isBusy: Boolean,
+    hideSensitiveInfo: Boolean,
+    onCopiedMessage: (String) -> Unit,
+    onManualBlockClick: () -> Unit,
     onToggleBlock: (ConnectedDevice, Boolean) -> Unit,
     onApplyDns: (String, String) -> Unit,
 ) {
+    val clipboard = LocalClipboardManager.current
     var searchQuery by remember { mutableStateOf("") }
     var deviceFilter by remember { mutableStateOf(DeviceFilter.ALL) }
     var primaryDns by remember(snapshot?.primaryDns) {
@@ -959,8 +1200,8 @@ private fun DevicesAndDnsTab(
         matchesFilter && matchesSearch
     }
 
-    val primaryValid = primaryDns.isBlank() || isValidIpv4(primaryDns.trim())
-    val secondaryValid = secondaryDns.isBlank() || isValidIpv4(secondaryDns.trim())
+    val primaryValid = primaryDns.isBlank() || NetworkValidators.isValidIpv4(primaryDns)
+    val secondaryValid = secondaryDns.isBlank() || NetworkValidators.isValidIpv4(secondaryDns)
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -978,21 +1219,37 @@ private fun DevicesAndDnsTab(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Spacer(Modifier.height(10.dp))
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    val onlineCount = allDevices.count { it.isOnline && !it.isBlocked }
-                    val blockedCount = allDevices.count { it.isBlocked }
-                    DeviceFilter.entries.forEach { filter ->
-                        val count = when (filter) {
-                            DeviceFilter.ALL -> allDevices.size
-                            DeviceFilter.ONLINE -> onlineCount
-                            DeviceFilter.BLOCKED -> blockedCount
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        val onlineCount = allDevices.count { it.isOnline && !it.isBlocked }
+                        val blockedCount = allDevices.count { it.isBlocked }
+                        DeviceFilter.entries.forEach { filter ->
+                            val count = when (filter) {
+                                DeviceFilter.ALL -> allDevices.size
+                                DeviceFilter.ONLINE -> onlineCount
+                                DeviceFilter.BLOCKED -> blockedCount
+                            }
+                            FilterChip(
+                                selected = deviceFilter == filter,
+                                onClick = { deviceFilter = filter },
+                                label = { Text("${filter.label} ($count)") },
+                            )
                         }
-                        FilterChip(
-                            selected = deviceFilter == filter,
-                            onClick = { deviceFilter = filter },
-                            label = { Text("${filter.label} ($count)") },
+                    }
+                    IconButton(
+                        onClick = onManualBlockClick,
+                        enabled = !isBusy,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Add,
+                            contentDescription = "حظر MAC يدويًا",
                         )
                     }
                 }
@@ -1011,16 +1268,23 @@ private fun DevicesAndDnsTab(
             }
         } else {
             items(devices, key = { it.macAddress }) { device ->
+                val displayedMac = if (hideSensitiveInfo) device.macMasked else device.macAddress
+                val deviceIcon = when {
+                    device.isBlocked -> Icons.Default.Block
+                    device.connectionType.contains("LAN", ignoreCase = true) -> Icons.Default.Lan
+                    device.connectionType.contains("Wi-Fi", ignoreCase = true) -> Icons.Default.Wifi
+                    else -> Icons.Default.Devices
+                }
                 Card(modifier = Modifier.fillMaxWidth()) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(14.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Icon(
-                            imageVector = if (device.isBlocked) Icons.Default.Block else Icons.Default.Devices,
+                            imageVector = deviceIcon,
                             contentDescription = null,
                             tint = if (device.isBlocked) {
                                 MaterialTheme.colorScheme.error
@@ -1041,11 +1305,23 @@ private fun DevicesAndDnsTab(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                                 Text(
-                                    text = device.macMasked,
+                                    text = displayedMac,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
+                        }
+                        IconButton(
+                            onClick = {
+                                clipboard.setText(AnnotatedString(device.macAddress))
+                                onCopiedMessage("تم نسخ MAC: ${device.macAddress}")
+                            },
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.ContentCopy,
+                                contentDescription = "نسخ MAC",
+                                modifier = Modifier.size(18.dp),
+                            )
                         }
                         OutlinedButton(
                             onClick = { onToggleBlock(device, !device.isBlocked) },
@@ -1125,6 +1401,7 @@ private fun DevicesAndDnsTab(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SettingsTab(
     connectionSettings: RouterConnectionSettings,
@@ -1136,7 +1413,13 @@ private fun SettingsTab(
         newPassword: String?,
         useDemoMode: Boolean,
     ) -> Unit,
-    onTestConnection: () -> Unit,
+    onTestConnection: (
+        gatewayIp: String,
+        username: String,
+        typedPassword: String?,
+        useDemoMode: Boolean,
+    ) -> Unit,
+    onThemeModeChange: (ThemeMode) -> Unit,
     onClearPassword: () -> Unit,
     onRebootClick: () -> Unit,
 ) {
@@ -1152,7 +1435,8 @@ private fun SettingsTab(
     var passwordInput by remember { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(false) }
 
-    val gatewayValid = isValidIpv4(gatewayIp.trim())
+    val gatewayValid = NetworkValidators.isValidIpv4(gatewayIp)
+    val gatewayPresets = listOf("192.168.1.1", "192.168.0.1", "192.168.1.254")
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -1195,6 +1479,18 @@ private fun SettingsTab(
                     isError = !useDemoMode && !gatewayValid,
                     modifier = Modifier.fillMaxWidth(),
                 )
+                if (!useDemoMode) {
+                    Spacer(Modifier.height(6.dp))
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        gatewayPresets.forEach { presetIp ->
+                            FilterChip(
+                                selected = gatewayIp.trim() == presetIp,
+                                onClick = { gatewayIp = presetIp },
+                                label = { Text(presetIp) },
+                            )
+                        }
+                    }
+                }
                 Spacer(Modifier.height(8.dp))
                 LtrTextField(
                     value = username,
@@ -1287,10 +1583,31 @@ private fun SettingsTab(
                         Text(if (useDemoMode) "حفظ وضع المعاينة" else "حفظ واتصال")
                     }
                     OutlinedButton(
-                        onClick = onTestConnection,
-                        enabled = !isBusy,
+                        onClick = {
+                            onTestConnection(
+                                gatewayIp.trim(),
+                                username.trim(),
+                                passwordInput.takeIf { it.isNotEmpty() },
+                                useDemoMode,
+                            )
+                        },
+                        enabled = !isBusy && (useDemoMode || gatewayValid),
                     ) {
                         Text("اختبار")
+                    }
+                }
+            }
+        }
+
+        item {
+            SectionCard(title = "المظهر") {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ThemeMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = connectionSettings.themeMode == mode,
+                            onClick = { onThemeModeChange(mode) },
+                            label = { Text(mode.label) },
+                        )
                     }
                 }
             }
@@ -1479,20 +1796,16 @@ private fun LtrTextField(
     }
 }
 
-private fun isValidIpv4(ip: String): Boolean {
-    val parts = ip.split(".")
-    if (parts.size != 4) return false
-    return parts.all { part ->
-        val num = part.toIntOrNull() ?: return@all false
-        num in 0..255 && part == num.toString()
-    }
-}
-
 private fun formatUsage(mb: Int): String {
-    return if (mb >= 1024) {
-        val gb = kotlin.math.round((mb / 1024.0) * 100.0) / 100.0
-        "$gb GB"
-    } else {
-        "$mb MB"
+    return when {
+        mb >= 1024 * 1024 -> {
+            val tb = kotlin.math.round((mb / (1024.0 * 1024.0)) * 100.0) / 100.0
+            "$tb TB"
+        }
+        mb >= 1024 -> {
+            val gb = kotlin.math.round((mb / 1024.0) * 100.0) / 100.0
+            "$gb GB"
+        }
+        else -> "$mb MB"
     }
 }

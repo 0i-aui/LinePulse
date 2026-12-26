@@ -173,7 +173,8 @@ object ZteH188aParser {
             ?: params["UpTime"]?.toLongOrNull()
         val uptime = uptimeSec?.let(::formatUptime) ?: "--"
         val serial = params["SerialNumber"]?.let(::maskSerial) ?: "--"
-        val wanIp = params["ExternalIPAddress"]?.let(::maskIp) ?: "--"
+        val rawWanIp = params["ExternalIPAddress"]?.takeIf { it.isNotBlank() } ?: "--"
+        val wanIpMasked = if (rawWanIp == "--") "--" else maskIp(rawWanIp)
 
         return RouterStatus(
             model = model,
@@ -181,7 +182,8 @@ object ZteH188aParser {
             connectionState = "متصل ($gatewayIp)",
             uptime = uptime,
             serialNumber = serial,
-            wanIpMasked = wanIp,
+            wanIpMasked = wanIpMasked,
+            wanIp = rawWanIp,
         )
     }
 
@@ -229,12 +231,13 @@ object ZteH188aParser {
 
         val secondary = instances.firstOrNull { inst ->
             inst !== primary && (
-                inst["ViewName"].orEmpty().contains("WLAN5", ignoreCase = true) ||
+                inst["ViewName"].orEmpty().endsWith("WLAN5", ignoreCase = true) ||
+                    inst["ViewName"].orEmpty().contains("WLAN5", ignoreCase = true) ||
                     inst["RFBand"]?.contains("5") == true ||
                     inst["Standard"]?.contains("ac", ignoreCase = true) == true ||
                     inst["Standard"]?.contains("ax", ignoreCase = true) == true
                 )
-        } ?: instances.getOrNull(4) ?: instances.getOrNull(1)
+        } ?: instances.getOrNull(4) ?: instances.takeIf { it.size == 2 }?.getOrNull(1)
 
         val ssid = primary["ESSID"] ?: primary["SSID"] ?: "Vodafone-WiFi"
         val enabled = (primary["Enable"] ?: "1") == "1"
@@ -246,9 +249,11 @@ object ZteH188aParser {
             ?: primary["TransmitPower"]?.toIntOrNull() ?: 100
         val hidden = (primary["ESSIDHideEnable"] ?: primary["Hidden"] ?: "0") == "1"
         val speedLimit = primary["RateLimit"]?.toIntOrNull()?.takeIf { it > 0 }
-        val ssid5g = secondary?.get("ESSID")?.takeIf { it != ssid }
+        val ssid5g = secondary?.get("ESSID") ?: secondary?.get("SSID")
         val enabled5g = secondary?.get("Enable") == "1"
-        val band = if (ssid5g != null) "2.4 GHz + 5 GHz" else "2.4 GHz"
+        val rawChannel5g = secondary?.get("Channel")?.trim()
+        val channel5g = if (rawChannel5g.isNullOrEmpty() || rawChannel5g == "0") "Auto" else rawChannel5g
+        val band = if (secondary != null) "2.4 GHz + 5 GHz" else "2.4 GHz"
 
         return WifiSettings(
             ssid = ssid,
@@ -261,6 +266,7 @@ object ZteH188aParser {
             hidden = hidden,
             ssid5g = ssid5g,
             enabled5g = enabled5g,
+            channel5g = channel5g,
             viewName24g = primary["ViewName"],
             viewName5g = secondary?.get("ViewName"),
         )
@@ -272,6 +278,16 @@ object ZteH188aParser {
             if (enabled == "0") return@mapNotNull null
             (inst["MACAddress"] ?: inst["MacAddr"])?.trim()?.uppercase(Locale.US)?.takeIf { it.isNotEmpty() }
         }.toSet()
+    }
+
+    fun findMacFilterViewName(xml: String, macAddress: String): String? {
+        val target = NetworkValidators.normalizeMac(macAddress)
+        return parseXmlInstances(xml).firstOrNull { inst ->
+            val mac = (inst["MACAddress"] ?: inst["MacAddr"])?.trim() ?: return@firstOrNull false
+            NetworkValidators.normalizeMac(mac) == target
+        }?.let { inst ->
+            inst["ViewName"] ?: inst["_InstID"]
+        }
     }
 
     fun parseConnectedDevices(
@@ -333,11 +349,28 @@ object ZteH188aParser {
         return p to s
     }
 
-    fun parseUsageTodayMb(xml: String): Int {
+    fun parseDnsViewName(xml: String): String? {
+        return parseXmlInstances(xml).firstOrNull()?.get("ViewName")
+    }
+
+    fun parseWanViewName(xml: String): String? {
+        val instances = parseXmlInstances(xml)
+        return (instances.firstOrNull { !it["ExternalIPAddress"].isNullOrBlank() }
+            ?: instances.firstOrNull())?.get("ViewName")
+    }
+
+    fun parseUsageRxTxMb(xml: String): Pair<Int, Int> {
         val params = parseFlatParams(xml)
         val rx = params["BytesReceived"]?.toLongOrNull() ?: 0L
         val tx = params["BytesSent"]?.toLongOrNull() ?: 0L
-        return ((rx + tx) / (1024L * 1024L)).toInt().coerceAtLeast(0)
+        val rxMb = (rx / (1024L * 1024L)).toInt().coerceAtLeast(0)
+        val txMb = (tx / (1024L * 1024L)).toInt().coerceAtLeast(0)
+        return rxMb to txMb
+    }
+
+    fun parseUsageTodayMb(xml: String): Int {
+        val (rxMb, txMb) = parseUsageRxTxMb(xml)
+        return (rxMb + txMb).coerceAtLeast(0)
     }
 
     fun formatUptime(totalSeconds: Long): String {

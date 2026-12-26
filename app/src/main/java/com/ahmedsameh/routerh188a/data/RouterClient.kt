@@ -22,5 +22,7 @@ interface RouterClient {
 
     suspend fun setDeviceBlocked(macAddress: String, blocked: Boolean): Result<Unit>
 
+    suspend fun reconnectWan(): Result<Unit>
+
     suspend fun reboot(): Result<Unit>
 }

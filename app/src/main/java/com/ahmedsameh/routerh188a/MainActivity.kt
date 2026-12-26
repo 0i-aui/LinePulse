@@ -37,7 +37,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            RouterH188aTheme {
+            RouterH188aTheme(themeMode = settings.themeMode) {
                 RouterDashboard(
                     client = client,
                     connectionSettings = settings,
@@ -50,6 +50,23 @@ class MainActivity : ComponentActivity() {
                         )
                         settings = credentialsStore.loadSettings()
                         clientVersion++
+                    },
+                    onTestConnectionDraft = { gatewayIp, username, typedPassword, useDemoMode ->
+                        if (useDemoMode) {
+                            MockRouterClient().testConnection()
+                        } else {
+                            val effectivePassword = typedPassword?.takeIf { it.isNotEmpty() }
+                                ?: credentialsStore.loadPassword()
+                            ZteH188aClient(
+                                gatewayIp = gatewayIp,
+                                username = username,
+                                password = effectivePassword,
+                            ).testConnection()
+                        }
+                    },
+                    onThemeModeChange = { newMode ->
+                        credentialsStore.saveThemeMode(newMode)
+                        settings = credentialsStore.loadSettings()
                     },
                     onClearSavedPassword = {
                         credentialsStore.clearPassword()

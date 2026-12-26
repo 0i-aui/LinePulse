@@ -20,6 +20,7 @@ class MockRouterClient : RouterClient {
             uptime = "3d 14h 22m",
             serialNumber = "ZTE••••••••001",
             wanIpMasked = "197.•••.•••.42",
+            wanIp = "197.102.44.42",
         ),
         wifi = WifiSettings(
             ssid = "Vodafone-Home-Demo",
@@ -32,6 +33,7 @@ class MockRouterClient : RouterClient {
             hidden = false,
             ssid5g = "Vodafone-Home-5G-Demo",
             enabled5g = true,
+            channel5g = "Auto",
         ),
         devices = listOf(
             ConnectedDevice(
@@ -79,6 +81,8 @@ class MockRouterClient : RouterClient {
         secondaryDns = "1.0.0.1",
         usageTodayMb = 4280,
         isMockData = true,
+        rxMb = 3810,
+        txMb = 470,
     )
 
     override suspend fun snapshot(): RouterSnapshot = mutex.withLock { state }
@@ -110,6 +114,7 @@ class MockRouterClient : RouterClient {
                 hidden = update.hidden,
                 ssid5g = cleanSsid5g,
                 enabled5g = update.enabled5g,
+                channel5g = update.channel5g,
             ),
         )
         Result.success(Unit)
@@ -118,7 +123,7 @@ class MockRouterClient : RouterClient {
     override suspend fun updateDns(primary: String, secondary: String): Result<Unit> = mutex.withLock {
         val p = primary.trim()
         val s = secondary.trim()
-        if (!isValidIpv4(p) || (s.isNotEmpty() && !isValidIpv4(s))) {
+        if (!NetworkValidators.isValidIpv4(p) || (s.isNotEmpty() && !NetworkValidators.isValidIpv4(s))) {
             return@withLock Result.failure(IllegalArgumentException("عنوان DNS غير صالح. استخدم صيغة IPv4 مثل 1.1.1.1"))
         }
         state = state.copy(
@@ -129,28 +134,53 @@ class MockRouterClient : RouterClient {
     }
 
     override suspend fun setDeviceBlocked(macAddress: String, blocked: Boolean): Result<Unit> = mutex.withLock {
-        state = state.copy(
-            devices = state.devices.map { dev ->
-                if (dev.macAddress.equals(macAddress, ignoreCase = true) ||
+        if (!NetworkValidators.isValidMac(macAddress)) {
+            return@withLock Result.failure(IllegalArgumentException("صيغة MAC Address غير صالحة (مثال: AA:BB:CC:DD:EE:FF)."))
+        }
+        val normalized = NetworkValidators.normalizeMac(macAddress)
+        val exists = state.devices.any {
+            it.macAddress.equals(normalized, ignoreCase = true) ||
+                it.macMasked.equals(macAddress, ignoreCase = true)
+        }
+        val updatedDevices = if (exists) {
+            state.devices.map { dev ->
+                if (dev.macAddress.equals(normalized, ignoreCase = true) ||
                     dev.macMasked.equals(macAddress, ignoreCase = true)
                 ) {
                     dev.copy(isBlocked = blocked)
                 } else {
                     dev
                 }
-            },
+            }
+        } else if (blocked) {
+            state.devices + ConnectedDevice(
+                name = "جهاز محظور (${normalized.takeLast(5)})",
+                macMasked = ZteH188aParser.maskMac(normalized),
+                ipMasked = "--",
+                connectionType = "MAC Filter",
+                macAddress = normalized,
+                ipAddress = "--",
+                isBlocked = true,
+                isOnline = false,
+            )
+        } else {
+            state.devices
+        }
+        state = state.copy(devices = updatedDevices)
+        Result.success(Unit)
+    }
+
+    override suspend fun reconnectWan(): Result<Unit> = mutex.withLock {
+        val nextOctet = ((state.status.wanIp.substringAfterLast('.').toIntOrNull() ?: 42) % 200) + 10
+        val newIp = "197.102.44.$nextOctet"
+        state = state.copy(
+            status = state.status.copy(
+                wanIp = newIp,
+                wanIpMasked = ZteH188aParser.maskIp(newIp),
+            ),
         )
         Result.success(Unit)
     }
 
     override suspend fun reboot(): Result<Unit> = Result.success(Unit)
-
-    private fun isValidIpv4(ip: String): Boolean {
-        val parts = ip.split(".")
-        if (parts.size != 4) return false
-        return parts.all { part ->
-            val num = part.toIntOrNull() ?: return@all false
-            num in 0..255 && part == num.toString()
-        }
-    }
 }

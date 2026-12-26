@@ -98,4 +98,23 @@ class MockRouterClientTest {
         assertEquals("Home5G", wifi.ssid5g)
         assertFalse(wifi.enabled5g)
     }
+
+    @Test
+    fun reconnectWan_rotatesWanIpAndMaintainsMask() = runTest {
+        val client = MockRouterClient()
+        val beforeIp = client.snapshot().status.wanIp
+        assertTrue(client.reconnectWan().isSuccess)
+        val after = client.snapshot().status
+        assertTrue(after.wanIp != beforeIp)
+        assertTrue(after.wanIpMasked.contains("•••"))
+    }
+
+    @Test
+    fun setDeviceBlocked_supportsManualMacAndRejectsInvalidMac() = runTest {
+        val client = MockRouterClient()
+        assertTrue(client.setDeviceBlocked("not-a-mac", true).isFailure)
+        assertTrue(client.setDeviceBlocked("12:34:56:78:9a:bc", true).isSuccess)
+        val blocked = client.snapshot().devices.firstOrNull { it.macAddress == "12:34:56:78:9A:BC" }
+        assertTrue(blocked != null && blocked.isBlocked)
+    }
 }
