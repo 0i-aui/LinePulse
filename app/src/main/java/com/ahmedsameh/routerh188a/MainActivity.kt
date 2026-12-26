@@ -4,6 +4,7 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -26,6 +27,9 @@ class MainActivity : ComponentActivity() {
             var settings by remember { mutableStateOf(credentialsStore.loadSettings()) }
             var deviceAliases by remember { mutableStateOf(credentialsStore.loadDeviceAliases()) }
             var clientVersion by remember { mutableIntStateOf(0) }
+            val isOnLocalNetwork by remember {
+                NetworkDiagnostics.observeIsOnLocalNetwork(applicationContext)
+            }.collectAsState(initial = true)
 
             val client: RouterClient = remember(settings, clientVersion) {
                 if (settings.useDemoMode) {
@@ -44,7 +48,7 @@ class MainActivity : ComponentActivity() {
                     client = client,
                     connectionSettings = settings,
                     deviceAliases = deviceAliases,
-                    isOnLocalNetwork = { NetworkDiagnostics.isOnLocalNetwork(applicationContext) },
+                    isOnLocalNetwork = isOnLocalNetwork,
                     onSaveConnectionSettings = { gatewayIp, username, newPassword, useDemoMode ->
                         credentialsStore.saveSettings(
                             gatewayIp = gatewayIp,
