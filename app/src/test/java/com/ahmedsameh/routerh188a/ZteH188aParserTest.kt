@@ -103,4 +103,91 @@ class ZteH188aParserTest {
         assertEquals("1d 1h 1m", status.uptime)
         assertEquals(1200, ZteH188aParser.parseUsageTodayMb(xml))
     }
+
+    @Test
+    fun parseLoginResult_handlesZeroErrorAsSuccessAndNonZeroAsFailure() {
+        val succXml = """
+            <ajax_response_xml_root>
+                <login_error>0</login_error>
+                <login_need_refresh>0</login_need_refresh>
+            </ajax_response_xml_root>
+        """.trimIndent()
+        assertEquals(ZteH188aParser.LoginResult.Success, ZteH188aParser.parseLoginResult(succXml))
+
+        val badXml = """
+            <ajax_response_xml_root>
+                <login_error>1</login_error>
+            </ajax_response_xml_root>
+        """.trimIndent()
+        assertEquals(ZteH188aParser.LoginResult.InvalidCredentials, ZteH188aParser.parseLoginResult(badXml))
+
+        val lockedXml = """
+            <ajax_response_xml_root>
+                <login_lock>1</login_lock>
+                <login_need_refresh>1</login_need_refresh>
+            </ajax_response_xml_root>
+        """.trimIndent()
+        assertEquals(ZteH188aParser.LoginResult.Locked, ZteH188aParser.parseLoginResult(lockedXml))
+    }
+
+    @Test
+    fun parseActionResult_detectsSuccErrorAndSessionTimeout() {
+        val succ = "<ajax_response_xml_root><IF_ERRORSTR>SUCC</IF_ERRORSTR></ajax_response_xml_root>"
+        assertEquals(ZteH188aParser.ActionResult.Success, ZteH188aParser.parseActionResult(succ))
+
+        val err = "<ajax_response_xml_root><IF_ERRORSTR>InvalidParam</IF_ERRORSTR></ajax_response_xml_root>"
+        assertEquals(ZteH188aParser.ActionResult.Error("InvalidParam"), ZteH188aParser.parseActionResult(err))
+
+        val expired = "<html><title>login_entry</title></html>"
+        assertEquals(ZteH188aParser.ActionResult.SessionExpired, ZteH188aParser.parseActionResult(expired))
+    }
+
+    @Test
+    fun parseConnectedDevices_includesOfflineBlockedMacsFromFilter() {
+        val macFilterXml = """
+            <OBJ_MACFILTER_ID>
+                <Instance>
+                    <ParaName>MACAddress</ParaName><ParaValue>aa:bb:cc:dd:ee:ff</ParaValue>
+                    <ParaName>Enable</ParaName><ParaValue>1</ParaValue>
+                </Instance>
+            </OBJ_MACFILTER_ID>
+        """.trimIndent()
+        val blocked = ZteH188aParser.parseBlockedMacs(macFilterXml)
+        assertTrue(blocked.contains("AA:BB:CC:DD:EE:FF"))
+
+        val devices = ZteH188aParser.parseConnectedDevices("", blocked)
+        assertEquals(1, devices.size)
+        assertTrue(devices[0].isBlocked)
+        assertEquals("AA:BB:CC:DD:EE:FF", devices[0].macAddress)
+    }
+
+    @Test
+    fun parseWifiSettings_extractsDualBandAndHiddenFlag() {
+        val wifiXml = """
+            <OBJ_WLANAP_ID>
+                <Instance>
+                    <ParaName>ViewName</ParaName><ParaValue>IGD.LD1.WLAN1</ParaValue>
+                    <ParaName>ESSID</ParaName><ParaValue>Home-2.4G</ParaValue>
+                    <ParaName>Enable</ParaName><ParaValue>1</ParaValue>
+                    <ParaName>Channel</ParaName><ParaValue>6</ParaValue>
+                    <ParaName>TxPower</ParaName><ParaValue>80</ParaValue>
+                    <ParaName>ESSIDHideEnable</ParaName><ParaValue>1</ParaValue>
+                </Instance>
+                <Instance>
+                    <ParaName>ViewName</ParaName><ParaValue>IGD.LD1.WLAN5</ParaValue>
+                    <ParaName>ESSID</ParaName><ParaValue>Home-5G</ParaValue>
+                    <ParaName>Enable</ParaName><ParaValue>1</ParaValue>
+                </Instance>
+            </OBJ_WLANAP_ID>
+        """.trimIndent()
+        val wifi = ZteH188aParser.parseWifiSettings(wifiXml)
+        assertEquals("Home-2.4G", wifi.ssid)
+        assertEquals("6", wifi.channel)
+        assertEquals(80, wifi.signalPercent)
+        assertTrue(wifi.hidden)
+        assertEquals("Home-5G", wifi.ssid5g)
+        assertTrue(wifi.enabled5g)
+        assertEquals("IGD.LD1.WLAN1", wifi.viewName24g)
+        assertEquals("IGD.LD1.WLAN5", wifi.viewName5g)
+    }
 }

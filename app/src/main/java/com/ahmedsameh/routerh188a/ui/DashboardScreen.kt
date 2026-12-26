@@ -62,6 +62,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -83,11 +84,13 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import com.ahmedsameh.routerh188a.BuildConfig
 import com.ahmedsameh.routerh188a.data.ConnectedDevice
 import com.ahmedsameh.routerh188a.data.DnsPresets
 import com.ahmedsameh.routerh188a.data.RouterClient
 import com.ahmedsameh.routerh188a.data.RouterConnectionSettings
 import com.ahmedsameh.routerh188a.data.RouterSnapshot
+import com.ahmedsameh.routerh188a.data.RouterStatus
 import com.ahmedsameh.routerh188a.data.WifiUpdate
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -98,6 +101,12 @@ private enum class RouterTab(val label: String, val icon: ImageVector) {
     WIFI("الواي فاي", Icons.Default.Wifi),
     DEVICES_DNS("الأجهزة و DNS", Icons.Default.Devices),
     SETTINGS("الإعدادات", Icons.Default.Settings),
+}
+
+private enum class DeviceFilter(val label: String) {
+    ALL("الكل"),
+    ONLINE("متصل"),
+    BLOCKED("محظور"),
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -120,6 +129,8 @@ fun RouterDashboard(
     var loadError by remember { mutableStateOf<String?>(null) }
     var refreshKey by remember { mutableIntStateOf(0) }
     var showRebootDialog by remember { mutableStateOf(false) }
+    var deviceToBlock by remember { mutableStateOf<ConnectedDevice?>(null) }
+    var testResultMessage by remember { mutableStateOf<String?>(null) }
 
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -141,6 +152,45 @@ fun RouterDashboard(
 
     fun showMessage(msg: String) {
         scope.launch { snackbarHostState.showSnackbar(msg) }
+    }
+
+    if (deviceToBlock != null) {
+        val target = deviceToBlock!!
+        AlertDialog(
+            onDismissRequest = { deviceToBlock = null },
+            icon = { Icon(Icons.Default.Block, contentDescription = null) },
+            title = { Text("حظر الجهاز؟") },
+            text = {
+                Text("سيتم منع الجهاز \"${target.name}\" (${target.macMasked}) من الاتصال بالواي فاي حتى تفك حظره.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        deviceToBlock = null
+                        scope.launch {
+                            isBusy = true
+                            client.setDeviceBlocked(target.macAddress, true)
+                                .onSuccess {
+                                    showMessage("تم حظر ${target.name}")
+                                    refreshKey++
+                                }
+                                .onFailure { err ->
+                                    showMessage("تعذر حظر الجهاز: ${err.message ?: "خطأ"}")
+                                }
+                            isBusy = false
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                ) {
+                    Text("حظر")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deviceToBlock = null }) {
+                    Text("إلغاء")
+                }
+            },
+        )
     }
 
     if (showRebootDialog) {
@@ -269,95 +319,120 @@ fun RouterDashboard(
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             }
 
-            when (selectedTab) {
-                RouterTab.OVERVIEW -> OverviewTab(
-                    snapshot = snapshot,
-                    isLoading = isLoading,
-                    loadError = loadError,
-                    onRetry = { refreshKey++ },
-                    onOpenSettings = { selectedTab = RouterTab.SETTINGS },
-                    onRebootClick = { showRebootDialog = true },
-                )
+            PullToRefreshBox(
+                isRefreshing = isLoading && snapshot != null,
+                onRefresh = {
+                    if (!isLoading && !isBusy) refreshKey++
+                },
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                when (selectedTab) {
+                    RouterTab.OVERVIEW -> OverviewTab(
+                        snapshot = snapshot,
+                        isLoading = isLoading,
+                        loadError = loadError,
+                        onRetry = { refreshKey++ },
+                        onOpenSettings = { selectedTab = RouterTab.SETTINGS },
+                        onRebootClick = { showRebootDialog = true },
+                    )
 
-                RouterTab.WIFI -> WifiTab(
-                    snapshot = snapshot,
-                    isBusy = isBusy,
-                    onSaveWifi = { update ->
-                        scope.launch {
-                            isBusy = true
-                            client.updateWifi(update)
-                                .onSuccess {
-                                    showMessage("تم تحديث إعدادات الواي فاي بنجاح.")
-                                    refreshKey++
-                                }
-                                .onFailure { err ->
-                                    showMessage("تعذر الحفظ: ${err.message ?: "خطأ غير معروف"}")
-                                }
-                            isBusy = false
-                        }
-                    },
-                )
-
-                RouterTab.DEVICES_DNS -> DevicesAndDnsTab(
-                    snapshot = snapshot,
-                    isBusy = isBusy,
-                    onToggleBlock = { device, block ->
-                        scope.launch {
-                            isBusy = true
-                            client.setDeviceBlocked(device.macAddress, block)
-                                .onSuccess {
-                                    showMessage(
-                                        if (block) "تم حظر ${device.name}" else "تم فك حظر ${device.name}",
-                                    )
-                                    refreshKey++
-                                }
-                                .onFailure { err ->
-                                    showMessage("تعذر تعديل حالة الجهاز: ${err.message ?: "خطأ"}")
-                                }
-                            isBusy = false
-                        }
-                    },
-                    onApplyDns = { primary, secondary ->
-                        scope.launch {
-                            isBusy = true
-                            client.updateDns(primary, secondary)
-                                .onSuccess {
-                                    showMessage("تم تحديث DNS إلى $primary")
-                                    refreshKey++
-                                }
-                                .onFailure { err ->
-                                    showMessage("تعذر تحديث DNS: ${err.message ?: "خطأ"}")
-                                }
-                            isBusy = false
-                        }
-                    },
-                )
-
-                RouterTab.SETTINGS -> SettingsTab(
-                    connectionSettings = connectionSettings,
-                    isBusy = isBusy,
-                    onSaveAndTest = { ip, user, pass, demo ->
-                        onSaveConnectionSettings(ip, user, pass, demo)
-                        if (demo) {
-                            showMessage("تم تفعيل وضع المعاينة التجريبي.")
-                            refreshKey++
-                        } else {
+                    RouterTab.WIFI -> WifiTab(
+                        snapshot = snapshot,
+                        isBusy = isBusy,
+                        onSaveWifi = { update ->
                             scope.launch {
                                 isBusy = true
-                                // Give MainActivity composition a moment to swap client on state change
-                                kotlinx.coroutines.delay(150)
-                                refreshKey++
+                                client.updateWifi(update)
+                                    .onSuccess {
+                                        showMessage("تم تحديث إعدادات الواي فاي بنجاح.")
+                                        refreshKey++
+                                    }
+                                    .onFailure { err ->
+                                        showMessage("تعذر الحفظ: ${err.message ?: "خطأ غير معروف"}")
+                                    }
                                 isBusy = false
                             }
-                            showMessage("تم حفظ الإعدادات وتحديث الاتصال.")
-                        }
-                    },
-                    onClearPassword = {
-                        onClearSavedPassword()
-                        showMessage("تم مسح كلمة السر المحفوظة.")
-                    },
-                    onRebootClick = { showRebootDialog = true },
-                )
+                        },
+                    )
+
+                    RouterTab.DEVICES_DNS -> DevicesAndDnsTab(
+                        snapshot = snapshot,
+                        isBusy = isBusy,
+                        onToggleBlock = { device, block ->
+                            if (block) {
+                                deviceToBlock = device
+                            } else {
+                                scope.launch {
+                                    isBusy = true
+                                    client.setDeviceBlocked(device.macAddress, false)
+                                        .onSuccess {
+                                            showMessage("تم فك حظر ${device.name}")
+                                            refreshKey++
+                                        }
+                                        .onFailure { err ->
+                                            showMessage("تعذر فك الحظر: ${err.message ?: "خطأ"}")
+                                        }
+                                    isBusy = false
+                                }
+                            }
+                        },
+                        onApplyDns = { primary, secondary ->
+                            scope.launch {
+                                isBusy = true
+                                client.updateDns(primary, secondary)
+                                    .onSuccess {
+                                        showMessage("تم تحديث DNS إلى $primary")
+                                        refreshKey++
+                                    }
+                                    .onFailure { err ->
+                                        showMessage("تعذر تحديث DNS: ${err.message ?: "خطأ"}")
+                                    }
+                                isBusy = false
+                            }
+                        },
+                    )
+
+                    RouterTab.SETTINGS -> SettingsTab(
+                        connectionSettings = connectionSettings,
+                        isBusy = isBusy,
+                        testResultMessage = testResultMessage,
+                        onSaveAndTest = { ip, user, pass, demo ->
+                            testResultMessage = null
+                            onSaveConnectionSettings(ip, user, pass, demo)
+                            if (demo) {
+                                showMessage("تم تفعيل وضع المعاينة التجريبي.")
+                                refreshKey++
+                            } else {
+                                scope.launch {
+                                    isBusy = true
+                                    kotlinx.coroutines.delay(150)
+                                    refreshKey++
+                                    isBusy = false
+                                }
+                                showMessage("تم حفظ الإعدادات وتحديث الاتصال.")
+                            }
+                        },
+                        onTestConnection = {
+                            scope.launch {
+                                isBusy = true
+                                testResultMessage = null
+                                client.testConnection()
+                                    .onSuccess { st: RouterStatus ->
+                                        testResultMessage = "نجح الاتصال: ${st.model} (${st.firmware}) • وقت التشغيل ${st.uptime}"
+                                    }
+                                    .onFailure { err ->
+                                        testResultMessage = "فشل الاختبار: ${err.message ?: "تعذر الوصول للراوتر"}"
+                                    }
+                                isBusy = false
+                            }
+                        },
+                        onClearPassword = {
+                            onClearSavedPassword()
+                            showMessage("تم مسح كلمة السر المحفوظة.")
+                        },
+                        onRebootClick = { showRebootDialog = true },
+                    )
+                }
             }
         }
     }
@@ -507,20 +582,38 @@ private fun OverviewTab(
                 val snrQuality = when {
                     data.dsl.noiseMarginDb >= 12.0 -> "ممتاز"
                     data.dsl.noiseMarginDb >= 8.0 -> "جيد"
+                    data.dsl.noiseMarginDb >= 6.0 -> "مقبول"
                     data.dsl.noiseMarginDb > 0.0 -> "ضعيف"
                     else -> "--"
                 }
                 LabelValue("حالة الخط", data.dsl.lineStatus, ltrValue = true)
                 LabelValue("التعديل (Modulation)", data.dsl.modulation, ltrValue = true)
-                LabelValue("هامش الضوضاء (SNR)", "${data.dsl.noiseMarginDb} dB ($snrQuality)", ltrValue = true)
-                LabelValue("التوهين (Attenuation)", "${data.dsl.attenuationDb} dB", ltrValue = true)
+                LabelValue("هامش الضوضاء (SNR تنزيل)", "${data.dsl.noiseMarginDb} dB ($snrQuality)", ltrValue = true)
+                if (data.dsl.upstreamNoiseMarginDb > 0.0) {
+                    LabelValue("هامش الضوضاء (SNR رفع)", "${data.dsl.upstreamNoiseMarginDb} dB", ltrValue = true)
+                }
+                LabelValue("التوهين (تنزيل)", "${data.dsl.attenuationDb} dB", ltrValue = true)
+                if (data.dsl.upstreamAttenuationDb > 0.0) {
+                    LabelValue("التوهين (رفع)", "${data.dsl.upstreamAttenuationDb} dB", ltrValue = true)
+                }
+                if (data.dsl.crcErrors > 0) {
+                    LabelValue("أخطاء CRC", data.dsl.crcErrors.toString(), ltrValue = true)
+                }
             }
         }
 
         item {
             SectionCard(title = "ملخص سريع") {
-                LabelValue("شبكة الواي فاي", data.wifi.ssid, ltrValue = true)
-                LabelValue("الأجهزة المتصلة", "${data.devices.size} / ${data.wifi.maxDevices}")
+                LabelValue("شبكة 2.4 GHz", data.wifi.ssid, ltrValue = true)
+                data.wifi.ssid5g?.let { ssid5 ->
+                    LabelValue(
+                        "شبكة 5 GHz",
+                        if (data.wifi.enabled5g) ssid5 else "$ssid5 (معطلة)",
+                        ltrValue = true,
+                    )
+                }
+                val onlineCount = data.devices.count { it.isOnline && !it.isBlocked }
+                LabelValue("الأجهزة المتصلة", "$onlineCount / ${data.wifi.maxDevices}")
                 LabelValue("DNS الأساسي", data.primaryDns, ltrValue = true)
                 LabelValue("استهلاك الجلسة", formatUsage(data.usageTodayMb), ltrValue = true)
             }
@@ -552,10 +645,23 @@ private fun WifiTab(
     var newPassword by remember { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(false) }
     var wifiEnabled by remember(wifi?.enabled) { mutableStateOf(wifi?.enabled ?: true) }
+    var hiddenSsid by remember(wifi?.hidden) { mutableStateOf(wifi?.hidden ?: false) }
+    var selectedChannel by remember(wifi?.channel) { mutableStateOf(wifi?.channel ?: "Auto") }
+    var selectedPower by remember(wifi?.signalPercent) {
+        mutableIntStateOf(
+            listOf(20, 40, 60, 80, 100).minByOrNull { kotlin.math.abs(it - (wifi?.signalPercent ?: 100)) } ?: 100,
+        )
+    }
+    var ssid5g by remember(wifi?.ssid5g) { mutableStateOf(wifi?.ssid5g ?: "") }
+    var enabled5g by remember(wifi?.enabled5g) { mutableStateOf(wifi?.enabled5g ?: false) }
+    var password5g by remember { mutableStateOf("") }
+    var showPassword5g by remember { mutableStateOf(false) }
     var maxDevices by remember(wifi?.maxDevices) { mutableFloatStateOf((wifi?.maxDevices ?: 32).toFloat()) }
     var selectedSpeedLimit by remember(wifi?.speedLimitMbps) { mutableStateOf(wifi?.speedLimitMbps) }
 
     val speedOptions: List<Int?> = listOf(null, 2, 5, 10, 15, 25)
+    val channelOptions = listOf("Auto", "1", "6", "11")
+    val powerOptions = listOf(20, 40, 60, 80, 100)
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -563,7 +669,7 @@ private fun WifiTab(
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         item {
-            SectionCard(title = "حالة وإعدادات الواي فاي") {
+            SectionCard(title = "شبكة 2.4 GHz") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -571,12 +677,12 @@ private fun WifiTab(
                 ) {
                     Column {
                         Text(
-                            text = "تشغيل شبكة الواي فاي",
+                            text = "تشغيل شبكة 2.4 GHz",
                             style = MaterialTheme.typography.bodyLarge,
                             fontWeight = FontWeight.Medium,
                         )
                         Text(
-                            text = wifi?.let { "${it.band} • ${it.channel}" } ?: "2.4 GHz + 5 GHz",
+                            text = "القناة الحالية: ${wifi?.channel ?: "Auto"} • قوة الإشارة: ${wifi?.signalPercent ?: 100}%",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -617,6 +723,126 @@ private fun WifiTab(
                     },
                     modifier = Modifier.fillMaxWidth(),
                 )
+
+                Spacer(Modifier.height(8.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "إخفاء اسم الشبكة (Hidden SSID)",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Switch(
+                        checked = hiddenSsid,
+                        onCheckedChange = { hiddenSsid = it },
+                    )
+                }
+
+                HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+
+                Text(
+                    text = "قناة البث (Channel)",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Medium,
+                )
+                Spacer(Modifier.height(6.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    channelOptions.forEach { ch ->
+                        FilterChip(
+                            selected = selectedChannel.equals(ch, ignoreCase = true),
+                            onClick = { selectedChannel = ch },
+                            label = { Text(if (ch == "Auto") "تلقائي" else "Ch $ch") },
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = "قوة الإشارة (Tx Power)",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Medium,
+                )
+                Spacer(Modifier.height(6.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    powerOptions.forEach { power ->
+                        FilterChip(
+                            selected = selectedPower == power,
+                            onClick = { selectedPower = power },
+                            label = { Text("$power%") },
+                        )
+                    }
+                }
+            }
+        }
+
+        if (wifi?.ssid5g != null || snapshot?.isMockData == true) {
+            item {
+                SectionCard(title = "شبكة 5 GHz (السرعة العالية)") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "تشغيل شبكة 5 GHz",
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            Text(
+                                text = "مناسبة للألعاب والبث القريب من الراوتر",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = enabled5g,
+                            onCheckedChange = { enabled5g = it },
+                        )
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+
+                    LtrTextField(
+                        value = ssid5g,
+                        onValueChange = { ssid5g = it },
+                        label = "اسم شبكة 5 GHz",
+                        enabled = enabled5g,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+
+                    Spacer(Modifier.height(8.dp))
+
+                    LtrTextField(
+                        value = password5g,
+                        onValueChange = { password5g = it },
+                        label = "كلمة سر 5 GHz (اختياري)",
+                        enabled = enabled5g,
+                        visualTransformation = if (showPassword5g) {
+                            VisualTransformation.None
+                        } else {
+                            PasswordVisualTransformation()
+                        },
+                        trailingIcon = {
+                            IconButton(onClick = { showPassword5g = !showPassword5g }) {
+                                Icon(
+                                    imageVector = if (showPassword5g) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                    contentDescription = "إظهار/إخفاء",
+                                )
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
             }
         }
 
@@ -683,6 +909,12 @@ private fun WifiTab(
                             maxDevices = maxDevices.roundToInt(),
                             speedLimitMbps = selectedSpeedLimit,
                             enabled = wifiEnabled,
+                            signalPercent = selectedPower,
+                            channel = selectedChannel,
+                            hidden = hiddenSsid,
+                            ssid5g = ssid5g.takeIf { it.isNotBlank() },
+                            password5g = password5g.takeIf { it.isNotEmpty() },
+                            enabled5g = enabled5g,
                         ),
                     )
                 },
@@ -704,6 +936,7 @@ private fun DevicesAndDnsTab(
     onApplyDns: (String, String) -> Unit,
 ) {
     var searchQuery by remember { mutableStateOf("") }
+    var deviceFilter by remember { mutableStateOf(DeviceFilter.ALL) }
     var primaryDns by remember(snapshot?.primaryDns) {
         mutableStateOf(snapshot?.primaryDns?.takeUnless { it == "—" } ?: "")
     }
@@ -711,12 +944,23 @@ private fun DevicesAndDnsTab(
         mutableStateOf(snapshot?.secondaryDns?.takeUnless { it == "—" } ?: "")
     }
 
-    val devices = snapshot?.devices.orEmpty().filter { dev ->
-        searchQuery.isBlank() ||
+    val allDevices = snapshot?.devices.orEmpty()
+    val devices = allDevices.filter { dev ->
+        val matchesFilter = when (deviceFilter) {
+            DeviceFilter.ALL -> true
+            DeviceFilter.ONLINE -> dev.isOnline && !dev.isBlocked
+            DeviceFilter.BLOCKED -> dev.isBlocked
+        }
+        val matchesSearch = searchQuery.isBlank() ||
             dev.name.contains(searchQuery, ignoreCase = true) ||
             dev.ipMasked.contains(searchQuery, ignoreCase = true) ||
-            dev.macMasked.contains(searchQuery, ignoreCase = true)
+            dev.macMasked.contains(searchQuery, ignoreCase = true) ||
+            dev.macAddress.contains(searchQuery, ignoreCase = true)
+        matchesFilter && matchesSearch
     }
+
+    val primaryValid = primaryDns.isBlank() || isValidIpv4(primaryDns.trim())
+    val secondaryValid = secondaryDns.isBlank() || isValidIpv4(secondaryDns.trim())
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -724,7 +968,7 @@ private fun DevicesAndDnsTab(
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         item {
-            SectionCard(title = "الأجهزة المتصلة (${snapshot?.devices?.size ?: 0})") {
+            SectionCard(title = "الأجهزة (${allDevices.size})") {
                 OutlinedTextField(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
@@ -733,6 +977,25 @@ private fun DevicesAndDnsTab(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
+                Spacer(Modifier.height(10.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    val onlineCount = allDevices.count { it.isOnline && !it.isBlocked }
+                    val blockedCount = allDevices.count { it.isBlocked }
+                    DeviceFilter.entries.forEach { filter ->
+                        val count = when (filter) {
+                            DeviceFilter.ALL -> allDevices.size
+                            DeviceFilter.ONLINE -> onlineCount
+                            DeviceFilter.BLOCKED -> blockedCount
+                        }
+                        FilterChip(
+                            selected = deviceFilter == filter,
+                            onClick = { deviceFilter = filter },
+                            label = { Text("${filter.label} ($count)") },
+                        )
+                    }
+                }
             }
         }
 
@@ -740,7 +1003,7 @@ private fun DevicesAndDnsTab(
             item {
                 Card(modifier = Modifier.fillMaxWidth()) {
                     Text(
-                        text = "لا توجد أجهزة مطابقة للبحث.",
+                        text = "لا توجد أجهزة مطابقة.",
                         modifier = Modifier.padding(16.dp),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -811,7 +1074,7 @@ private fun DevicesAndDnsTab(
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     DnsPresets.all.forEach { preset ->
-                        val selected = primaryDns == preset.primary
+                        val selected = primaryDns.trim() == preset.primary
                         FilterChip(
                             selected = selected,
                             onClick = {
@@ -822,7 +1085,7 @@ private fun DevicesAndDnsTab(
                         )
                     }
                 }
-                DnsPresets.all.firstOrNull { it.primary == primaryDns }?.let { activePreset ->
+                DnsPresets.all.firstOrNull { it.primary == primaryDns.trim() }?.let { activePreset ->
                     Spacer(Modifier.height(6.dp))
                     Text(
                         text = activePreset.description,
@@ -837,6 +1100,7 @@ private fun DevicesAndDnsTab(
                     onValueChange = { primaryDns = it },
                     label = "DNS الأساسي",
                     keyboardType = KeyboardType.Number,
+                    isError = !primaryValid,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Spacer(Modifier.height(8.dp))
@@ -845,12 +1109,13 @@ private fun DevicesAndDnsTab(
                     onValueChange = { secondaryDns = it },
                     label = "DNS الاحتياطي",
                     keyboardType = KeyboardType.Number,
+                    isError = !secondaryValid,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Spacer(Modifier.height(12.dp))
                 Button(
-                    onClick = { onApplyDns(primaryDns, secondaryDns) },
-                    enabled = !isBusy && primaryDns.isNotBlank(),
+                    onClick = { onApplyDns(primaryDns.trim(), secondaryDns.trim()) },
+                    enabled = !isBusy && primaryDns.isNotBlank() && primaryValid && secondaryValid,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text("تطبيق إعدادات DNS")
@@ -864,12 +1129,14 @@ private fun DevicesAndDnsTab(
 private fun SettingsTab(
     connectionSettings: RouterConnectionSettings,
     isBusy: Boolean,
+    testResultMessage: String?,
     onSaveAndTest: (
         gatewayIp: String,
         username: String,
         newPassword: String?,
         useDemoMode: Boolean,
     ) -> Unit,
+    onTestConnection: () -> Unit,
     onClearPassword: () -> Unit,
     onRebootClick: () -> Unit,
 ) {
@@ -884,6 +1151,8 @@ private fun SettingsTab(
     }
     var passwordInput by remember { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(false) }
+
+    val gatewayValid = isValidIpv4(gatewayIp.trim())
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -923,6 +1192,7 @@ private fun SettingsTab(
                     label = "عنوان الراوتر (Gateway IP)",
                     keyboardType = KeyboardType.Number,
                     enabled = !useDemoMode,
+                    isError = !useDemoMode && !gatewayValid,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Spacer(Modifier.height(8.dp))
@@ -983,21 +1253,45 @@ private fun SettingsTab(
                     }
                 }
 
+                if (testResultMessage != null) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = testResultMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (testResultMessage.startsWith("نجح")) {
+                            MaterialTheme.colorScheme.tertiary
+                        } else {
+                            MaterialTheme.colorScheme.error
+                        },
+                    )
+                }
+
                 Spacer(Modifier.height(12.dp))
-                Button(
-                    onClick = {
-                        onSaveAndTest(
-                            gatewayIp,
-                            username,
-                            passwordInput.takeIf { it.isNotEmpty() },
-                            useDemoMode,
-                        )
-                        passwordInput = ""
-                    },
-                    enabled = !isBusy,
+                Row(
                     modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text(if (useDemoMode) "حفظ وضع المعاينة" else "حفظ والاتصال بالراوتر")
+                    Button(
+                        onClick = {
+                            onSaveAndTest(
+                                gatewayIp.trim(),
+                                username.trim(),
+                                passwordInput.takeIf { it.isNotEmpty() },
+                                useDemoMode,
+                            )
+                            passwordInput = ""
+                        },
+                        enabled = !isBusy && (useDemoMode || gatewayValid),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(if (useDemoMode) "حفظ وضع المعاينة" else "حفظ واتصال")
+                    }
+                    OutlinedButton(
+                        onClick = onTestConnection,
+                        enabled = !isBusy,
+                    ) {
+                        Text("اختبار")
+                    }
                 }
             }
         }
@@ -1038,7 +1332,7 @@ private fun SettingsTab(
 
         item {
             SectionCard(title = "حول التطبيق") {
-                LabelValue("الإصدار", "0.2.0", ltrValue = true)
+                LabelValue("الإصدار", BuildConfig.VERSION_NAME, ltrValue = true)
                 LabelValue("الجهاز المستهدف", "Vodafone ZTE ZXHN H188A", ltrValue = true)
                 LabelValue("الفيرموير", "H188A V2.1.1P9N3_VDF", ltrValue = true)
             }
@@ -1101,6 +1395,12 @@ private fun SpeedMetricCard(
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    Spacer(Modifier.height(6.dp))
+                    val ratio = (speedMbps / maxMbps).toFloat().coerceIn(0f, 1f)
+                    LinearProgressIndicator(
+                        progress = { ratio },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                 }
             }
         }
@@ -1158,6 +1458,7 @@ private fun LtrTextField(
     label: String,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    isError: Boolean = false,
     keyboardType: KeyboardType = KeyboardType.Text,
     visualTransformation: VisualTransformation = VisualTransformation.None,
     trailingIcon: (@Composable () -> Unit)? = null,
@@ -1168,12 +1469,22 @@ private fun LtrTextField(
             onValueChange = onValueChange,
             label = { Text(label) },
             enabled = enabled,
+            isError = isError,
             singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
             visualTransformation = visualTransformation,
             trailingIcon = trailingIcon,
             modifier = modifier,
         )
+    }
+}
+
+private fun isValidIpv4(ip: String): Boolean {
+    val parts = ip.split(".")
+    if (parts.size != 4) return false
+    return parts.all { part ->
+        val num = part.toIntOrNull() ?: return@all false
+        num in 0..255 && part == num.toString()
     }
 }
 

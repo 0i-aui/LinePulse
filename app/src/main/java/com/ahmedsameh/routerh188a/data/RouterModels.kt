@@ -24,8 +24,11 @@ data class WifiSettings(
     val speedLimitMbps: Int?,
     val enabled: Boolean = true,
     val channel: String = "Auto",
+    val hidden: Boolean = false,
     val ssid5g: String? = null,
     val enabled5g: Boolean = false,
+    val viewName24g: String? = null,
+    val viewName5g: String? = null,
 )
 
 data class WifiUpdate(
@@ -34,6 +37,12 @@ data class WifiUpdate(
     val maxDevices: Int,
     val speedLimitMbps: Int?,
     val enabled: Boolean,
+    val signalPercent: Int = 100,
+    val channel: String = "Auto",
+    val hidden: Boolean = false,
+    val ssid5g: String? = null,
+    val password5g: String? = null,
+    val enabled5g: Boolean = false,
 )
 
 data class ConnectedDevice(
@@ -44,6 +53,7 @@ data class ConnectedDevice(
     val macAddress: String = macMasked,
     val ipAddress: String = ipMasked,
     val isBlocked: Boolean = false,
+    val isOnline: Boolean = true,
 )
 
 data class DslInfo(
@@ -55,6 +65,9 @@ data class DslInfo(
     val maxDownstreamMbps: Double = 0.0,
     val maxUpstreamMbps: Double = 0.0,
     val modulation: String = "VDSL2",
+    val upstreamAttenuationDb: Double = 0.0,
+    val upstreamNoiseMarginDb: Double = 0.0,
+    val crcErrors: Int = 0,
 )
 
 data class DnsPreset(

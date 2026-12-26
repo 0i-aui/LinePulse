@@ -25,10 +25,11 @@ class MockRouterClient : RouterClient {
             ssid = "Vodafone-Home-Demo",
             band = "2.4 GHz + 5 GHz",
             maxDevices = 32,
-            signalPercent = 86,
+            signalPercent = 100,
             speedLimitMbps = null,
             enabled = true,
-            channel = "Auto (Ch 6)",
+            channel = "Auto",
+            hidden = false,
             ssid5g = "Vodafone-Home-5G-Demo",
             enabled5g = true,
         ),
@@ -70,6 +71,9 @@ class MockRouterClient : RouterClient {
             maxDownstreamMbps = 48.0,
             maxUpstreamMbps = 8.2,
             modulation = "VDSL2 (17a)",
+            upstreamAttenuationDb = 8.4,
+            upstreamNoiseMarginDb = 15.1,
+            crcErrors = 2,
         ),
         primaryDns = "1.1.1.1",
         secondaryDns = "1.0.0.1",
@@ -91,12 +95,21 @@ class MockRouterClient : RouterClient {
         if (update.password != null && update.password.isNotEmpty() && update.password.length < 8) {
             return@withLock Result.failure(IllegalArgumentException("كلمة سر الواي فاي يجب أن تكون 8 أحرف على الأقل."))
         }
+        if (update.password5g != null && update.password5g.isNotEmpty() && update.password5g.length < 8) {
+            return@withLock Result.failure(IllegalArgumentException("كلمة سر شبكة 5G يجب أن تكون 8 أحرف على الأقل."))
+        }
+        val cleanSsid5g = update.ssid5g?.trim()?.takeIf { it.isNotEmpty() } ?: state.wifi.ssid5g
         state = state.copy(
             wifi = state.wifi.copy(
                 ssid = cleanSsid,
                 maxDevices = update.maxDevices.coerceIn(1, 64),
                 speedLimitMbps = update.speedLimitMbps,
                 enabled = update.enabled,
+                signalPercent = update.signalPercent.coerceIn(20, 100),
+                channel = update.channel,
+                hidden = update.hidden,
+                ssid5g = cleanSsid5g,
+                enabled5g = update.enabled5g,
             ),
         )
         Result.success(Unit)

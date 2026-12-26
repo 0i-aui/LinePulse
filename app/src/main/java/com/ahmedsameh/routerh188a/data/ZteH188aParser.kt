@@ -28,6 +28,19 @@ object ZteH188aParser {
         Regex("""<loginToken>([^<]+)</loginToken>"""),
     )
 
+    sealed interface LoginResult {
+        data object Success : LoginResult
+        data object InvalidCredentials : LoginResult
+        data object Locked : LoginResult
+        data class Error(val message: String) : LoginResult
+    }
+
+    sealed interface ActionResult {
+        data object Success : ActionResult
+        data object SessionExpired : ActionResult
+        data class Error(val message: String) : ActionResult
+    }
+
     fun sha256Hex(input: String): String {
         val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
         return digest.joinToString("") { "%02x".format(Locale.US, it) }
@@ -42,6 +55,78 @@ object ZteH188aParser {
             }
         }
         return null
+    }
+
+    private fun extractXmlTag(xml: String, tag: String): String? {
+        val regex = Regex("""<$tag>\s*([^<]*?)\s*</$tag>""", RegexOption.IGNORE_CASE)
+        return regex.find(xml)?.groupValues?.get(1)?.trim()
+    }
+
+    fun parseLoginResult(body: String): LoginResult {
+        val params = parseFlatParams(body)
+        val needRefresh = params["login_need_refresh"]?.trim() ?: extractXmlTag(body, "login_need_refresh")
+        val loginLock = params["login_lock"]?.trim()
+            ?: params["LockTime"]?.trim()
+            ?: extractXmlTag(body, "login_lock")
+            ?: extractXmlTag(body, "LockTime")
+        if (loginLock == "1" || (needRefresh == "1" && body.contains("lock", ignoreCase = true))) {
+            return LoginResult.Locked
+        }
+
+        val loginErr = params["login_error"]?.trim() ?: extractXmlTag(body, "login_error")
+        val errLogin = params["ErrLogin"]?.trim() ?: extractXmlTag(body, "ErrLogin")
+        val errMsg = params["login_error_msg"]?.trim() ?: extractXmlTag(body, "login_error_msg")
+        if ((loginErr != null && loginErr != "0" && loginErr.isNotEmpty()) ||
+            (errLogin != null && errLogin != "0" && errLogin.isNotEmpty()) ||
+            (!errMsg.isNullOrEmpty() && errMsg != "0")
+        ) {
+            return LoginResult.InvalidCredentials
+        }
+
+        val ifErrorStr = params["IF_ERRORSTR"]?.trim() ?: extractXmlTag(body, "IF_ERRORSTR")
+        if (!ifErrorStr.isNullOrEmpty() && !ifErrorStr.equals("SUCC", ignoreCase = true)) {
+            return LoginResult.Error(ifErrorStr)
+        }
+
+        // Fallback for non-XML responses
+        if (params.isEmpty() && loginErr == null && errLogin == null && ifErrorStr == null) {
+            if (body.contains("ErrLogin", ignoreCase = true) ||
+                body.contains("login_error", ignoreCase = true)
+            ) {
+                return LoginResult.InvalidCredentials
+            }
+            if (body.contains("lock", ignoreCase = true) &&
+                body.contains("login_need_refresh", ignoreCase = true)
+            ) {
+                return LoginResult.Locked
+            }
+        }
+
+        return LoginResult.Success
+    }
+
+    fun parseActionResult(body: String): ActionResult {
+        val params = parseFlatParams(body)
+        val errStr = params["IF_ERRORSTR"]?.trim() ?: extractXmlTag(body, "IF_ERRORSTR")
+        if (body.contains("login_entry", ignoreCase = true) &&
+            errStr == null &&
+            !body.contains("<ParaName>")
+        ) {
+            return ActionResult.SessionExpired
+        }
+        if (!errStr.isNullOrEmpty() && !errStr.equals("SUCC", ignoreCase = true)) {
+            if (errStr.contains("session", ignoreCase = true) ||
+                errStr.contains("timeout", ignoreCase = true)
+            ) {
+                return ActionResult.SessionExpired
+            }
+            return ActionResult.Error(errStr)
+        }
+        val errId = params["IF_ERRORID"]?.trim() ?: extractXmlTag(body, "IF_ERRORID")
+        if (!errId.isNullOrEmpty() && errId != "0") {
+            return ActionResult.Error("خطأ من الراوتر (رمز $errId)")
+        }
+        return ActionResult.Success
     }
 
     /**
@@ -110,14 +195,14 @@ object ZteH188aParser {
         val maxDownKbps = params["DownstreamMaxRate"]?.toDoubleOrNull() ?: 0.0
         val maxUpKbps = params["UpstreamMaxRate"]?.toDoubleOrNull() ?: 0.0
 
-        // ZTE often reports SNR/Attenuation in 0.1 dB units (e.g. 145 = 14.5 dB)
-        val snrRaw = params["DownstreamNoiseMargin"]?.toDoubleOrNull()
-            ?: params["NoiseMargin"]?.toDoubleOrNull() ?: 0.0
-        val attRaw = params["DownstreamAttenuation"]?.toDoubleOrNull()
-            ?: params["Attenuation"]?.toDoubleOrNull() ?: 0.0
-
-        val snrDb = if (snrRaw > 60.0) snrRaw / 10.0 else snrRaw
-        val attDb = if (attRaw > 80.0) attRaw / 10.0 else attRaw
+        val snrDb = scaleTenthDb(params["DownstreamNoiseMargin"] ?: params["NoiseMargin"])
+        val attDb = scaleTenthDb(params["DownstreamAttenuation"] ?: params["Attenuation"])
+        val upSnrDb = scaleTenthDb(params["UpstreamNoiseMargin"])
+        val upAttDb = scaleTenthDb(params["UpstreamAttenuation"])
+        val crcErrors = params["DownstreamCRCErrors"]?.toIntOrNull()
+            ?: params["CRCErrors"]?.toIntOrNull()
+            ?: params["ATUCCRCErrors"]?.toIntOrNull()
+            ?: 0
         val modulation = params["ModulationType"] ?: params["StandardUsed"] ?: "VDSL2"
 
         return DslInfo(
@@ -129,21 +214,37 @@ object ZteH188aParser {
             maxDownstreamMbps = round1(maxDownKbps / 1000.0),
             maxUpstreamMbps = round1(maxUpKbps / 1000.0),
             modulation = modulation,
+            upstreamAttenuationDb = round1(upAttDb),
+            upstreamNoiseMarginDb = round1(upSnrDb),
+            crcErrors = crcErrors.coerceAtLeast(0),
         )
     }
 
     fun parseWifiSettings(xml: String): WifiSettings {
         val instances = parseXmlInstances(xml)
-        val primary = instances.firstOrNull() ?: emptyMap()
-        val secondary = instances.getOrNull(4) ?: instances.getOrNull(1)
+        val primary = instances.firstOrNull { inst ->
+            val vn = inst["ViewName"].orEmpty()
+            vn.endsWith("WLAN1", ignoreCase = true) || inst["RFBand"]?.contains("2.4") == true
+        } ?: instances.firstOrNull() ?: emptyMap()
+
+        val secondary = instances.firstOrNull { inst ->
+            inst !== primary && (
+                inst["ViewName"].orEmpty().contains("WLAN5", ignoreCase = true) ||
+                    inst["RFBand"]?.contains("5") == true ||
+                    inst["Standard"]?.contains("ac", ignoreCase = true) == true ||
+                    inst["Standard"]?.contains("ax", ignoreCase = true) == true
+                )
+        } ?: instances.getOrNull(4) ?: instances.getOrNull(1)
 
         val ssid = primary["ESSID"] ?: primary["SSID"] ?: "Vodafone-WiFi"
         val enabled = (primary["Enable"] ?: "1") == "1"
         val maxUsers = primary["MaxUserNum"]?.toIntOrNull()
             ?: primary["MaxAssociations"]?.toIntOrNull() ?: 32
-        val channel = primary["Channel"]?.let { if (it == "0") "Auto" else "Ch $it" } ?: "Auto"
+        val rawChannel = primary["Channel"]?.trim()
+        val channel = if (rawChannel.isNullOrEmpty() || rawChannel == "0") "Auto" else rawChannel
         val txPower = primary["TxPower"]?.toIntOrNull()
             ?: primary["TransmitPower"]?.toIntOrNull() ?: 100
+        val hidden = (primary["ESSIDHideEnable"] ?: primary["Hidden"] ?: "0") == "1"
         val speedLimit = primary["RateLimit"]?.toIntOrNull()?.takeIf { it > 0 }
         val ssid5g = secondary?.get("ESSID")?.takeIf { it != ssid }
         val enabled5g = secondary?.get("Enable") == "1"
@@ -157,17 +258,38 @@ object ZteH188aParser {
             speedLimitMbps = speedLimit,
             enabled = enabled,
             channel = channel,
+            hidden = hidden,
             ssid5g = ssid5g,
             enabled5g = enabled5g,
+            viewName24g = primary["ViewName"],
+            viewName5g = secondary?.get("ViewName"),
         )
     }
 
-    fun parseConnectedDevices(xml: String): List<ConnectedDevice> {
+    fun parseBlockedMacs(xml: String): Set<String> {
         return parseXmlInstances(xml).mapNotNull { inst ->
-            val mac = inst["MACAddress"] ?: inst["MacAddr"] ?: return@mapNotNull null
+            val enabled = inst["Enable"]
+            if (enabled == "0") return@mapNotNull null
+            (inst["MACAddress"] ?: inst["MacAddr"])?.trim()?.uppercase(Locale.US)?.takeIf { it.isNotEmpty() }
+        }.toSet()
+    }
+
+    fun parseConnectedDevices(
+        xml: String,
+        blockedMacs: Set<String> = emptySet(),
+    ): List<ConnectedDevice> {
+        val normalizedBlocked = blockedMacs.map { it.uppercase(Locale.US) }.toSet()
+        val seenMacs = mutableSetOf<String>()
+
+        val devices = parseXmlInstances(xml).mapNotNull { inst ->
+            val mac = (inst["MACAddress"] ?: inst["MacAddr"])?.trim() ?: return@mapNotNull null
+            val macUpper = mac.uppercase(Locale.US)
+            val isBlocked = normalizedBlocked.contains(macUpper) || inst["Blocked"] == "1"
+            val isOnline = inst["Active"] != "0"
+            if (!isOnline && !isBlocked) return@mapNotNull null
+
+            seenMacs.add(macUpper)
             val ip = inst["IPAddress"] ?: inst["IpAddr"] ?: "--"
-            val active = inst["Active"]
-            if (active == "0") return@mapNotNull null
             val name = inst["HostName"]?.takeIf { it.isNotBlank() && it != "*" }
                 ?: "Device (${mac.takeLast(5)})"
             val type = inst["InterfaceType"] ?: inst["LinkType"] ?: "Wi-Fi"
@@ -178,9 +300,30 @@ object ZteH188aParser {
                 connectionType = type,
                 macAddress = mac,
                 ipAddress = ip,
-                isBlocked = inst["Blocked"] == "1",
+                isBlocked = isBlocked,
+                isOnline = isOnline,
             )
+        }.toMutableList()
+
+        // Ensure blocked MACs from MAC filter remain visible so user can unblock them
+        for (macUpper in normalizedBlocked) {
+            if (!seenMacs.contains(macUpper)) {
+                devices.add(
+                    ConnectedDevice(
+                        name = "جهاز محظور (${macUpper.takeLast(5)})",
+                        macMasked = maskMac(macUpper),
+                        ipMasked = "--",
+                        connectionType = "MAC Filter",
+                        macAddress = macUpper,
+                        ipAddress = "--",
+                        isBlocked = true,
+                        isOnline = false,
+                    ),
+                )
+            }
         }
+
+        return devices
     }
 
     fun parseDns(xml: String): Pair<String, String> {
@@ -225,6 +368,14 @@ object ZteH188aParser {
         } else {
             ip
         }
+    }
+
+    private fun scaleTenthDb(raw: String?): Double {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.isEmpty()) return 0.0
+        val value = trimmed.toDoubleOrNull() ?: return 0.0
+        // ZTE reports integer tenths of dB (e.g. 55 -> 5.5 dB, 145 -> 14.5 dB)
+        return if (!trimmed.contains('.') && value >= 25.0) value / 10.0 else value
     }
 
     private fun maskSerial(serial: String): String {
