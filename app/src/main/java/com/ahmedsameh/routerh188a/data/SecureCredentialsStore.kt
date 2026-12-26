@@ -22,6 +22,8 @@ class SecureCredentialsStore(context: Context) {
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     fun loadSettings(): RouterConnectionSettings {
+        val rawTheme = prefs.getString(KEY_THEME_MODE, ThemeMode.SYSTEM.name)
+        val themeMode = ThemeMode.entries.firstOrNull { it.name == rawTheme } ?: ThemeMode.SYSTEM
         return RouterConnectionSettings(
             gatewayIp = prefs.getString(KEY_GATEWAY_IP, RouterConnectionSettings.DEFAULT_GATEWAY_IP)
                 ?: RouterConnectionSettings.DEFAULT_GATEWAY_IP,
@@ -29,6 +31,7 @@ class SecureCredentialsStore(context: Context) {
                 ?: RouterConnectionSettings.DEFAULT_USERNAME,
             hasSavedPassword = !prefs.getString(KEY_PASSWORD_ENC, null).isNullOrEmpty(),
             useDemoMode = prefs.getBoolean(KEY_DEMO_MODE, true),
+            themeMode = themeMode,
         )
     }
 
@@ -49,11 +52,16 @@ class SecureCredentialsStore(context: Context) {
         username: String,
         newPassword: String?,
         useDemoMode: Boolean,
+        themeMode: ThemeMode? = null,
     ) {
         val editor = prefs.edit()
             .putString(KEY_GATEWAY_IP, gatewayIp.trim().ifEmpty { RouterConnectionSettings.DEFAULT_GATEWAY_IP })
             .putString(KEY_USERNAME, username.trim().ifEmpty { RouterConnectionSettings.DEFAULT_USERNAME })
             .putBoolean(KEY_DEMO_MODE, useDemoMode)
+
+        if (themeMode != null) {
+            editor.putString(KEY_THEME_MODE, themeMode.name)
+        }
 
         if (newPassword != null) {
             if (newPassword.isEmpty()) {
@@ -67,6 +75,10 @@ class SecureCredentialsStore(context: Context) {
             }
         }
         editor.apply()
+    }
+
+    fun saveThemeMode(themeMode: ThemeMode) {
+        prefs.edit().putString(KEY_THEME_MODE, themeMode.name).apply()
     }
 
     fun clearPassword() {
@@ -100,6 +112,7 @@ class SecureCredentialsStore(context: Context) {
         private const val KEY_PASSWORD_ENC = "password_enc"
         private const val KEY_PASSWORD_IV = "password_iv"
         private const val KEY_DEMO_MODE = "demo_mode"
+        private const val KEY_THEME_MODE = "theme_mode"
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
         private const val KEY_ALIAS = "router_h188a_cred_key"
         private const val TRANSFORMATION = "AES/GCM/NoPadding"

@@ -54,9 +54,15 @@ private val DarkColors = darkColorScheme(
 
 @Composable
 fun RouterH188aTheme(
+    themeMode: com.ahmedsameh.routerh188a.data.ThemeMode = com.ahmedsameh.routerh188a.data.ThemeMode.SYSTEM,
     content: @Composable () -> Unit,
 ) {
-    val colorScheme = if (isSystemInDarkTheme()) DarkColors else LightColors
+    val isDark = when (themeMode) {
+        com.ahmedsameh.routerh188a.data.ThemeMode.SYSTEM -> isSystemInDarkTheme()
+        com.ahmedsameh.routerh188a.data.ThemeMode.LIGHT -> false
+        com.ahmedsameh.routerh188a.data.ThemeMode.DARK -> true
+    }
+    val colorScheme = if (isDark) DarkColors else LightColors
     MaterialTheme(
         colorScheme = colorScheme,
         content = content,

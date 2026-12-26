@@ -190,4 +190,74 @@ class ZteH188aParserTest {
         assertEquals("IGD.LD1.WLAN1", wifi.viewName24g)
         assertEquals("IGD.LD1.WLAN5", wifi.viewName5g)
     }
+
+    @Test
+    fun parseWifiSettings_preserves5gWhenSameSsidAndExtracts5gChannel() {
+        val wifiXml = """
+            <OBJ_WLANAP_ID>
+                <Instance>
+                    <ParaName>ViewName</ParaName><ParaValue>IGD.LD1.WLAN1</ParaName>
+                    <ParaName>ESSID</ParaName><ParaValue>MyHome</ParaValue>
+                    <ParaName>Enable</ParaName><ParaValue>1</ParaValue>
+                    <ParaName>Channel</ParaName><ParaValue>11</ParaValue>
+                </Instance>
+                <Instance>
+                    <ParaName>ViewName</ParaName><ParaValue>IGD.LD1.WLAN5</ParaName>
+                    <ParaName>ESSID</ParaName><ParaValue>MyHome</ParaValue>
+                    <ParaName>Enable</ParaName><ParaValue>1</ParaValue>
+                    <ParaName>Channel</ParaName><ParaValue>44</ParaValue>
+                </Instance>
+            </OBJ_WLANAP_ID>
+        """.trimIndent()
+        val wifi = ZteH188aParser.parseWifiSettings(wifiXml)
+        assertEquals("MyHome", wifi.ssid)
+        assertEquals("MyHome", wifi.ssid5g)
+        assertEquals("44", wifi.channel5g)
+        assertEquals("2.4 GHz + 5 GHz", wifi.band)
+    }
+
+    @Test
+    fun findMacFilterViewName_matchesNormalizedMacAddress() {
+        val xml = """
+            <OBJ_MACFILTER_ID>
+                <Instance>
+                    <ParaName>ViewName</ParaName><ParaValue>IGD.LD1.WLAN1.MACFilter2</ParaValue>
+                    <ParaName>MACAddress</ParaName><ParaValue>aa:bb:cc:dd:ee:ff</ParaValue>
+                    <ParaName>Enable</ParaName><ParaValue>1</ParaValue>
+                </Instance>
+            </OBJ_MACFILTER_ID>
+        """.trimIndent()
+        assertEquals(
+            "IGD.LD1.WLAN1.MACFilter2",
+            ZteH188aParser.findMacFilterViewName(xml, "AA-BB-CC-DD-EE-FF"),
+        )
+    }
+
+    @Test
+    fun parseUsageRxTxMb_splitsDownloadAndUpload() {
+        val xml = """
+            <ParaName>BytesReceived</ParaName><ParaValue>1048576000</ParaValue>
+            <ParaName>BytesSent</ParaName><ParaValue>209715200</ParaValue>
+        """.trimIndent()
+        val (rx, tx) = ZteH188aParser.parseUsageRxTxMb(xml)
+        assertEquals(1000, rx)
+        assertEquals(200, tx)
+    }
+
+    @Test
+    fun dslHealthReport_flagsLowSnrAndHighCrc() {
+        val weakDsl = com.ahmedsameh.routerh188a.data.DslInfo(
+            lineStatus = "Up",
+            downstreamMbps = 18.0,
+            upstreamMbps = 2.0,
+            attenuationDb = 36.0,
+            noiseMarginDb = 5.2,
+            maxDownstreamMbps = 20.0,
+            crcErrors = 250,
+        )
+        val report = weakDsl.evaluateHealth()
+        assertEquals("ضعيف", report.snrLabel)
+        assertTrue(report.score < 50)
+        assertTrue(report.notes.any { it.contains("CRC") })
+    }
 }

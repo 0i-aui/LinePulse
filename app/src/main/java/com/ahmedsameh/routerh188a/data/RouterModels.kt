@@ -6,6 +6,12 @@ package com.ahmedsameh.routerh188a.data
  * These are intentionally independent of any router protocol so [ZteH188aClient]
  * and [MockRouterClient] map into the exact same domain types.
  */
+enum class ThemeMode(val label: String) {
+    SYSTEM("تلقائي"),
+    LIGHT("فاتح"),
+    DARK("داكن"),
+}
+
 data class RouterStatus(
     val model: String,
     val firmware: String,
@@ -14,6 +20,7 @@ data class RouterStatus(
     val uptime: String,
     val serialNumber: String = "--",
     val wanIpMasked: String = "--",
+    val wanIp: String = wanIpMasked,
 )
 
 data class WifiSettings(
@@ -27,6 +34,7 @@ data class WifiSettings(
     val hidden: Boolean = false,
     val ssid5g: String? = null,
     val enabled5g: Boolean = false,
+    val channel5g: String = "Auto",
     val viewName24g: String? = null,
     val viewName5g: String? = null,
 )
@@ -43,6 +51,7 @@ data class WifiUpdate(
     val ssid5g: String? = null,
     val password5g: String? = null,
     val enabled5g: Boolean = false,
+    val channel5g: String = "Auto",
 )
 
 data class ConnectedDevice(
@@ -68,6 +77,96 @@ data class DslInfo(
     val upstreamAttenuationDb: Double = 0.0,
     val upstreamNoiseMarginDb: Double = 0.0,
     val crcErrors: Int = 0,
+) {
+    fun evaluateHealth(): DslHealthReport {
+        val notes = mutableListOf<String>()
+        var score = 100
+
+        val snrStatus = when {
+            noiseMarginDb <= 0.0 -> {
+                score -= 20
+                "غير متاح"
+            }
+            noiseMarginDb >= 12.0 -> "ممتاز"
+            noiseMarginDb >= 8.0 -> {
+                score -= 10
+                "جيد"
+            }
+            noiseMarginDb >= 6.0 -> {
+                score -= 25
+                notes.add("هامش الضوضاء (SNR) على الحافة (${noiseMarginDb} dB) — قد يحدث تقطيع بسيط عند الذروة.")
+                "مقبول"
+            }
+            else -> {
+                score -= 45
+                notes.add("هامش الضوضاء منخفض جدًا (${noiseMarginDb} dB) — راجع سلك التليفون والسبليتر.")
+                "ضعيف"
+            }
+        }
+
+        val attStatus = when {
+            attenuationDb <= 0.0 -> "غير متاح"
+            attenuationDb <= 15.0 -> "ممتاز (قريب من الكابينة)"
+            attenuationDb <= 25.0 -> {
+                score -= 10
+                "جيد"
+            }
+            attenuationDb <= 35.0 -> {
+                score -= 20
+                notes.add("التوهين متوسط إلى مرتفع (${attenuationDb} dB) بسبب المسافة عن الكابينة.")
+                "متوسط"
+            }
+            else -> {
+                score -= 35
+                notes.add("التوهين مرتفع (${attenuationDb} dB) — تأكد من سلامة اللحامات والسلك الأرضي.")
+                "مرتفع"
+            }
+        }
+
+        if (crcErrors >= 100) {
+            score -= 20
+            notes.add("أخطاء CRC مرتفعة ($crcErrors) — يشير لتشويش على الخط أو وصلة رديئة.")
+        } else if (crcErrors > 0) {
+            score -= 5
+        }
+
+        if (maxDownstreamMbps > 0.0 && downstreamMbps > 0.0) {
+            val headroom = maxDownstreamMbps - downstreamMbps
+            if (headroom >= 15.0 && noiseMarginDb >= 10.0) {
+                notes.add("الخط يتحمل سرعة أعلى (الحد الأقصى النظري ${maxDownstreamMbps} Mbps).")
+            } else if (downstreamMbps >= maxDownstreamMbps * 0.95) {
+                notes.add("الخط يعمل قرب أقصى قدرة متاحة حاليًا (${maxDownstreamMbps} Mbps).")
+            }
+        }
+
+        if (notes.isEmpty()) {
+            notes.add("حالة الخط مستقرة ولا توجد مشاكل ظاهرة.")
+        }
+
+        val clampedScore = score.coerceIn(0, 100)
+        val overallLabel = when {
+            clampedScore >= 85 -> "ممتاز"
+            clampedScore >= 65 -> "جيد"
+            clampedScore >= 45 -> "متوسط"
+            else -> "يحتاج فحص"
+        }
+
+        return DslHealthReport(
+            score = clampedScore,
+            overallLabel = overallLabel,
+            snrLabel = snrStatus,
+            attenuationLabel = attStatus,
+            notes = notes,
+        )
+    }
+}
+
+data class DslHealthReport(
+    val score: Int,
+    val overallLabel: String,
+    val snrLabel: String,
+    val attenuationLabel: String,
+    val notes: List<String>,
 )
 
 data class DnsPreset(
@@ -135,6 +234,8 @@ data class RouterSnapshot(
     val usageTodayMb: Int,
     /** True while data comes from [MockRouterClient] instead of a real router. */
     val isMockData: Boolean,
+    val rxMb: Int = usageTodayMb,
+    val txMb: Int = 0,
 )
 
 data class RouterConnectionSettings(
@@ -142,9 +243,28 @@ data class RouterConnectionSettings(
     val username: String = DEFAULT_USERNAME,
     val hasSavedPassword: Boolean = false,
     val useDemoMode: Boolean = true,
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
 ) {
     companion object {
         const val DEFAULT_GATEWAY_IP = "192.168.1.1"
         const val DEFAULT_USERNAME = "vodafone"
     }
+}
+
+object NetworkValidators {
+    private val macRegex = Regex("^([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}$")
+
+    fun isValidIpv4(ip: String): Boolean {
+        val parts = ip.trim().split(".")
+        if (parts.size != 4) return false
+        return parts.all { part ->
+            val num = part.toIntOrNull() ?: return@all false
+            num in 0..255 && part == num.toString()
+        }
+    }
+
+    fun isValidMac(mac: String): Boolean = macRegex.matches(mac.trim())
+
+    fun normalizeMac(mac: String): String =
+        mac.trim().replace('-', ':').uppercase(java.util.Locale.US)
 }

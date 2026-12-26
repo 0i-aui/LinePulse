@@ -46,7 +46,7 @@ class ZteH188aClient(
             val blockedMacs = ZteH188aParser.parseBlockedMacs(macFilterXml)
             val devices = ZteH188aParser.parseConnectedDevices(devListXml, blockedMacs)
             val (primaryDns, secondaryDns) = ZteH188aParser.parseDns(dhcpXml)
-            val usageMb = ZteH188aParser.parseUsageTodayMb(wanXml)
+            val (rxMb, txMb) = ZteH188aParser.parseUsageRxTxMb(wanXml)
 
             RouterSnapshot(
                 status = status,
@@ -55,8 +55,10 @@ class ZteH188aClient(
                 dsl = dsl,
                 primaryDns = primaryDns,
                 secondaryDns = secondaryDns,
-                usageTodayMb = usageMb,
+                usageTodayMb = rxMb + txMb,
                 isMockData = false,
+                rxMb = rxMb,
+                txMb = txMb,
             )
         }
     }
@@ -119,6 +121,7 @@ class ZteH188aClient(
                         "ESSID" to ssid5g,
                         "MaxUserNum" to update.maxDevices.coerceIn(1, 64).toString(),
                         "TxPower" to update.signalPercent.coerceIn(20, 100).toString(),
+                        "Channel" to if (update.channel5g.equals("Auto", ignoreCase = true)) "0" else update.channel5g,
                     )
                     if (!update.password5g.isNullOrEmpty()) {
                         fields5g["KeyPassphrase"] = update.password5g
@@ -133,12 +136,19 @@ class ZteH188aClient(
     override suspend fun updateDns(primary: String, secondary: String): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             mutex.withLock {
+                val p = primary.trim()
+                val s = secondary.trim()
+                if (!NetworkValidators.isValidIpv4(p) || (s.isNotEmpty() && !NetworkValidators.isValidIpv4(s))) {
+                    throw IllegalArgumentException("عنوان DNS غير صالح. استخدم صيغة IPv4 مثل 1.1.1.1")
+                }
                 ensureLoggedInLocked()
+                val currentDhcpXml = runCatching { fetchMenuData("lan_dhcp_t.lua") }.getOrDefault("")
                 val fields = linkedMapOf(
                     "IF_ACTION" to "Apply",
-                    "DNSServer1" to primary.trim(),
-                    "DNSServer2" to secondary.trim(),
+                    "DNSServer1" to p,
+                    "DNSServer2" to s,
                 )
+                ZteH188aParser.parseDnsViewName(currentDhcpXml)?.let { fields["ViewName"] = it }
                 postMenuDataWithRetry("lan_dhcp_t.lua", fields)
                 Unit
             }
@@ -148,13 +158,44 @@ class ZteH188aClient(
     override suspend fun setDeviceBlocked(macAddress: String, blocked: Boolean): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             mutex.withLock {
+                if (!NetworkValidators.isValidMac(macAddress)) {
+                    throw IllegalArgumentException("صيغة MAC Address غير صالحة (مثال: AA:BB:CC:DD:EE:FF).")
+                }
+                val normalizedMac = NetworkValidators.normalizeMac(macAddress)
                 ensureLoggedInLocked()
                 val fields = linkedMapOf(
                     "IF_ACTION" to if (blocked) "Apply" else "Delete",
-                    "MACAddress" to macAddress.trim(),
+                    "MACAddress" to normalizedMac,
                     "Enable" to if (blocked) "1" else "0",
                 )
+                if (!blocked) {
+                    val macFilterXml = runCatching { fetchMenuData("wlan_mac_filter_t.lua") }.getOrDefault("")
+                    ZteH188aParser.findMacFilterViewName(macFilterXml, normalizedMac)?.let { viewName ->
+                        fields["ViewName"] = viewName
+                        fields["_InstID"] = viewName
+                    }
+                }
                 postMenuDataWithRetry("wlan_mac_filter_t.lua", fields)
+                Unit
+            }
+        }
+    }
+
+    override suspend fun reconnectWan(): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            mutex.withLock {
+                ensureLoggedInLocked()
+                val wanXml = runCatching { fetchMenuData("status_wan_info_t.lua") }.getOrDefault("")
+                val fields = linkedMapOf("IF_ACTION" to "Restart")
+                ZteH188aParser.parseWanViewName(wanXml)?.let { fields["ViewName"] = it }
+                val primaryTry = runCatching {
+                    postMenuDataWithRetry("status_wan_info_t.lua", fields)
+                }
+                if (primaryTry.isFailure) {
+                    val fallbackFields = linkedMapOf("IF_ACTION" to "Restart")
+                    fields["ViewName"]?.let { fallbackFields["ViewName"] = it }
+                    postMenuDataWithRetry("internet_wan_ppp_t.lua", fallbackFields)
+                }
                 Unit
             }
         }
