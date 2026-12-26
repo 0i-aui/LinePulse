@@ -1,11 +1,10 @@
 package com.ahmedsameh.routerh188a.data
 
 /**
- * Plain models describing what the dashboard shows.
+ * Plain models describing what the dashboard and control tabs show.
  *
- * These are intentionally independent of any router protocol so the real
- * H188A client (added once the endpoint map is ready) only has to map
- * router responses into these types.
+ * These are intentionally independent of any router protocol so [ZteH188aClient]
+ * and [MockRouterClient] map into the exact same domain types.
  */
 data class RouterStatus(
     val model: String,
@@ -13,6 +12,8 @@ data class RouterStatus(
     /** Human-readable connection state, e.g. mock preview vs. live router. */
     val connectionState: String,
     val uptime: String,
+    val serialNumber: String = "--",
+    val wanIpMasked: String = "--",
 )
 
 data class WifiSettings(
@@ -21,6 +22,18 @@ data class WifiSettings(
     val maxDevices: Int,
     val signalPercent: Int,
     val speedLimitMbps: Int?,
+    val enabled: Boolean = true,
+    val channel: String = "Auto",
+    val ssid5g: String? = null,
+    val enabled5g: Boolean = false,
+)
+
+data class WifiUpdate(
+    val ssid: String,
+    val password: String?,
+    val maxDevices: Int,
+    val speedLimitMbps: Int?,
+    val enabled: Boolean,
 )
 
 data class ConnectedDevice(
@@ -28,6 +41,9 @@ data class ConnectedDevice(
     val macMasked: String,
     val ipMasked: String,
     val connectionType: String,
+    val macAddress: String = macMasked,
+    val ipAddress: String = ipMasked,
+    val isBlocked: Boolean = false,
 )
 
 data class DslInfo(
@@ -36,7 +52,65 @@ data class DslInfo(
     val upstreamMbps: Double,
     val attenuationDb: Double,
     val noiseMarginDb: Double,
+    val maxDownstreamMbps: Double = 0.0,
+    val maxUpstreamMbps: Double = 0.0,
+    val modulation: String = "VDSL2",
 )
+
+data class DnsPreset(
+    val id: String,
+    val name: String,
+    val primary: String,
+    val secondary: String,
+    val description: String,
+)
+
+object DnsPresets {
+    val all: List<DnsPreset> = listOf(
+        DnsPreset(
+            id = "cloudflare",
+            name = "Cloudflare",
+            primary = "1.1.1.1",
+            secondary = "1.0.0.1",
+            description = "سريع جدًا وخصوصية عالية",
+        ),
+        DnsPreset(
+            id = "google",
+            name = "Google DNS",
+            primary = "8.8.8.8",
+            secondary = "8.8.4.4",
+            description = "ثابت وموثوق للألعاب والتصفح",
+        ),
+        DnsPreset(
+            id = "cloudflare_family",
+            name = "Cloudflare Family",
+            primary = "1.1.1.3",
+            secondary = "1.0.0.3",
+            description = "حجب المواقع الضارة والإباحية",
+        ),
+        DnsPreset(
+            id = "opendns_family",
+            name = "OpenDNS FamilyShield",
+            primary = "208.67.222.123",
+            secondary = "208.67.220.123",
+            description = "حماية العائلة وحجب المحتوى غير اللائق",
+        ),
+        DnsPreset(
+            id = "adguard",
+            name = "AdGuard DNS",
+            primary = "94.140.14.14",
+            secondary = "94.140.15.15",
+            description = "تقليل الإعلانات والتتبع",
+        ),
+        DnsPreset(
+            id = "quad9",
+            name = "Quad9 Security",
+            primary = "9.9.9.9",
+            secondary = "149.112.112.112",
+            description = "حماية من التصيد والبرمجيات الخبيثة",
+        ),
+    )
+}
 
 data class RouterSnapshot(
     val status: RouterStatus,
@@ -49,3 +123,15 @@ data class RouterSnapshot(
     /** True while data comes from [MockRouterClient] instead of a real router. */
     val isMockData: Boolean,
 )
+
+data class RouterConnectionSettings(
+    val gatewayIp: String = DEFAULT_GATEWAY_IP,
+    val username: String = DEFAULT_USERNAME,
+    val hasSavedPassword: Boolean = false,
+    val useDemoMode: Boolean = true,
+) {
+    companion object {
+        const val DEFAULT_GATEWAY_IP = "192.168.1.1"
+        const val DEFAULT_USERNAME = "vodafone"
+    }
+}

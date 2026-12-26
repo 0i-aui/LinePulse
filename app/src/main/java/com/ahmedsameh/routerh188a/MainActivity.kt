@@ -4,8 +4,15 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import com.ahmedsameh.routerh188a.data.MockRouterClient
+import com.ahmedsameh.routerh188a.data.RouterClient
+import com.ahmedsameh.routerh188a.data.SecureCredentialsStore
+import com.ahmedsameh.routerh188a.data.ZteH188aClient
 import com.ahmedsameh.routerh188a.ui.RouterDashboard
 import com.ahmedsameh.routerh188a.ui.RouterH188aTheme
 
@@ -14,11 +21,42 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            // Created once per composition tree, not on every recomposition,
-            // so LaunchedEffect(client) in the dashboard does not re-run.
-            val client = remember { MockRouterClient() }
+            val credentialsStore = remember { SecureCredentialsStore(applicationContext) }
+            var settings by remember { mutableStateOf(credentialsStore.loadSettings()) }
+            var clientVersion by remember { mutableIntStateOf(0) }
+
+            val client: RouterClient = remember(settings, clientVersion) {
+                if (settings.useDemoMode) {
+                    MockRouterClient()
+                } else {
+                    ZteH188aClient(
+                        gatewayIp = settings.gatewayIp,
+                        username = settings.username,
+                        password = credentialsStore.loadPassword(),
+                    )
+                }
+            }
+
             RouterH188aTheme {
-                RouterDashboard(client = client)
+                RouterDashboard(
+                    client = client,
+                    connectionSettings = settings,
+                    onSaveConnectionSettings = { gatewayIp, username, newPassword, useDemoMode ->
+                        credentialsStore.saveSettings(
+                            gatewayIp = gatewayIp,
+                            username = username,
+                            newPassword = newPassword,
+                            useDemoMode = useDemoMode,
+                        )
+                        settings = credentialsStore.loadSettings()
+                        clientVersion++
+                    },
+                    onClearSavedPassword = {
+                        credentialsStore.clearPassword()
+                        settings = credentialsStore.loadSettings()
+                        clientVersion++
+                    },
+                )
             }
         }
     }

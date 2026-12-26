@@ -3,18 +3,24 @@ package com.ahmedsameh.routerh188a.data
 /**
  * Boundary between the UI and the router.
  *
- * The only implementation for now is [MockRouterClient]. A real client for
- * the Vodafone ZTE ZXHN H188A (firmware H188A V2.1.1P9N3_VDF) will be added
- * behind this same interface once its login/session endpoints are mapped.
+ * Implementations:
+ * - [MockRouterClient]: stateful in-memory preview for UI testing without a router.
+ * - [ZteH188aClient]: real HTTP client for Vodafone ZTE ZXHN H188A (H188A V2.1.1P9N3_VDF).
  *
- * Security rules for the real client:
- * - Router credentials must never be committed, logged, or sent to chat.
- * - Any saved credential must be encrypted on-device (Android Keystore).
- * - Start with read-only calls; reboot/settings writes come later.
+ * Security rules:
+ * - Router credentials must never be committed, logged, or sent to external hosts.
+ * - Saved credentials are encrypted on-device via Android Keystore ([SecureCredentialsStore]).
  */
 interface RouterClient {
     suspend fun snapshot(): RouterSnapshot
 
-    /** Display-only placeholder action in the scaffold; real reboot comes later. */
+    suspend fun testConnection(): Result<RouterStatus>
+
+    suspend fun updateWifi(update: WifiUpdate): Result<Unit>
+
+    suspend fun updateDns(primary: String, secondary: String): Result<Unit>
+
+    suspend fun setDeviceBlocked(macAddress: String, blocked: Boolean): Result<Unit>
+
     suspend fun reboot(): Result<Unit>
 }

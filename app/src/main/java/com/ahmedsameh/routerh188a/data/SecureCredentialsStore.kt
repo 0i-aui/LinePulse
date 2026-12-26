@@ -1,0 +1,108 @@
+package com.ahmedsameh.routerh188a.data
+
+import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+
+/**
+ * Stores router connection settings locally and encrypts the router password
+ * using an AES-256-GCM key held inside the Android Keystore.
+ *
+ * Non-secret settings (gateway IP, username, demo-mode toggle) are stored in
+ * private SharedPreferences; the password is never persisted in plaintext.
+ */
+class SecureCredentialsStore(context: Context) {
+
+    private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    fun loadSettings(): RouterConnectionSettings {
+        return RouterConnectionSettings(
+            gatewayIp = prefs.getString(KEY_GATEWAY_IP, RouterConnectionSettings.DEFAULT_GATEWAY_IP)
+                ?: RouterConnectionSettings.DEFAULT_GATEWAY_IP,
+            username = prefs.getString(KEY_USERNAME, RouterConnectionSettings.DEFAULT_USERNAME)
+                ?: RouterConnectionSettings.DEFAULT_USERNAME,
+            hasSavedPassword = !prefs.getString(KEY_PASSWORD_ENC, null).isNullOrEmpty(),
+            useDemoMode = prefs.getBoolean(KEY_DEMO_MODE, true),
+        )
+    }
+
+    fun loadPassword(): String {
+        val ivB64 = prefs.getString(KEY_PASSWORD_IV, null) ?: return ""
+        val encB64 = prefs.getString(KEY_PASSWORD_ENC, null) ?: return ""
+        return runCatching {
+            val iv = Base64.decode(ivB64, Base64.NO_WRAP)
+            val ciphertext = Base64.decode(encB64, Base64.NO_WRAP)
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(GCM_TAG_BITS, iv))
+            String(cipher.doFinal(ciphertext), Charsets.UTF_8)
+        }.getOrDefault("")
+    }
+
+    fun saveSettings(
+        gatewayIp: String,
+        username: String,
+        newPassword: String?,
+        useDemoMode: Boolean,
+    ) {
+        val editor = prefs.edit()
+            .putString(KEY_GATEWAY_IP, gatewayIp.trim().ifEmpty { RouterConnectionSettings.DEFAULT_GATEWAY_IP })
+            .putString(KEY_USERNAME, username.trim().ifEmpty { RouterConnectionSettings.DEFAULT_USERNAME })
+            .putBoolean(KEY_DEMO_MODE, useDemoMode)
+
+        if (newPassword != null) {
+            if (newPassword.isEmpty()) {
+                editor.remove(KEY_PASSWORD_IV).remove(KEY_PASSWORD_ENC)
+            } else {
+                val cipher = Cipher.getInstance(TRANSFORMATION)
+                cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
+                val encrypted = cipher.doFinal(newPassword.toByteArray(Charsets.UTF_8))
+                editor.putString(KEY_PASSWORD_IV, Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
+                editor.putString(KEY_PASSWORD_ENC, Base64.encodeToString(encrypted, Base64.NO_WRAP))
+            }
+        }
+        editor.apply()
+    }
+
+    fun clearPassword() {
+        prefs.edit()
+            .remove(KEY_PASSWORD_IV)
+            .remove(KEY_PASSWORD_ENC)
+            .apply()
+    }
+
+    private fun getOrCreateKey(): SecretKey {
+        val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+        (keyStore.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }
+
+        val keyGenerator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
+        val spec = KeyGenParameterSpec.Builder(
+            KEY_ALIAS,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+        )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .build()
+        keyGenerator.init(spec)
+        return keyGenerator.generateKey()
+    }
+
+    companion object {
+        private const val PREFS_NAME = "router_h188a_prefs"
+        private const val KEY_GATEWAY_IP = "gateway_ip"
+        private const val KEY_USERNAME = "username"
+        private const val KEY_PASSWORD_ENC = "password_enc"
+        private const val KEY_PASSWORD_IV = "password_iv"
+        private const val KEY_DEMO_MODE = "demo_mode"
+        private const val ANDROID_KEYSTORE = "AndroidKeyStore"
+        private const val KEY_ALIAS = "router_h188a_cred_key"
+        private const val TRANSFORMATION = "AES/GCM/NoPadding"
+        private const val GCM_TAG_BITS = 128
+    }
+}

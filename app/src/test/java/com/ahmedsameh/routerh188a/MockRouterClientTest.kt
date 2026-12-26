@@ -1,8 +1,10 @@
 package com.ahmedsameh.routerh188a
 
 import com.ahmedsameh.routerh188a.data.MockRouterClient
+import com.ahmedsameh.routerh188a.data.WifiUpdate
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -15,5 +17,57 @@ class MockRouterClientTest {
         assertTrue(snapshot.isMockData)
         assertEquals("ZTE ZXHN H188A", snapshot.status.model)
         assertEquals("H188A V2.1.1P9N3_VDF", snapshot.status.firmware)
+    }
+
+    @Test
+    fun updateWifi_updatesSsidMaxDevicesAndSpeedLimit() = runTest {
+        val client = MockRouterClient()
+        val result = client.updateWifi(
+            WifiUpdate(
+                ssid = "MyHomeNet",
+                password = "newpassword123",
+                maxDevices = 16,
+                speedLimitMbps = 10,
+                enabled = false,
+            ),
+        )
+        assertTrue(result.isSuccess)
+        val updated = client.snapshot()
+        assertEquals("MyHomeNet", updated.wifi.ssid)
+        assertEquals(16, updated.wifi.maxDevices)
+        assertEquals(10, updated.wifi.speedLimitMbps)
+        assertFalse(updated.wifi.enabled)
+    }
+
+    @Test
+    fun updateWifi_rejectsShortPasswordAndBlankSsid() = runTest {
+        val client = MockRouterClient()
+        assertTrue(
+            client.updateWifi(WifiUpdate("", null, 10, null, true)).isFailure,
+        )
+        assertTrue(
+            client.updateWifi(WifiUpdate("ValidSSID", "short", 10, null, true)).isFailure,
+        )
+    }
+
+    @Test
+    fun updateDns_validatesIpv4AndUpdatesSnapshot() = runTest {
+        val client = MockRouterClient()
+        assertTrue(client.updateDns("not-an-ip", "").isFailure)
+        assertTrue(client.updateDns("9.9.9.9", "149.112.112.112").isSuccess)
+
+        val updated = client.snapshot()
+        assertEquals("9.9.9.9", updated.primaryDns)
+        assertEquals("149.112.112.112", updated.secondaryDns)
+    }
+
+    @Test
+    fun setDeviceBlocked_togglesDeviceState() = runTest {
+        val client = MockRouterClient()
+        val firstMac = client.snapshot().devices.first().macAddress
+        assertTrue(client.setDeviceBlocked(firstMac, true).isSuccess)
+        assertTrue(client.snapshot().devices.first().isBlocked)
+        assertTrue(client.setDeviceBlocked(firstMac, false).isSuccess)
+        assertFalse(client.snapshot().devices.first().isBlocked)
     }
 }

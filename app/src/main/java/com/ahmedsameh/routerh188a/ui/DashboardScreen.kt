@@ -1,52 +1,127 @@
 package com.ahmedsameh.routerh188a.ui
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Devices
+import androidx.compose.material.icons.filled.Dns
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.PowerSettingsNew
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Router
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.filled.Wifi
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import com.ahmedsameh.routerh188a.data.ConnectedDevice
+import com.ahmedsameh.routerh188a.data.DnsPresets
 import com.ahmedsameh.routerh188a.data.RouterClient
+import com.ahmedsameh.routerh188a.data.RouterConnectionSettings
 import com.ahmedsameh.routerh188a.data.RouterSnapshot
+import com.ahmedsameh.routerh188a.data.WifiUpdate
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
-/**
- * First-version dashboard shell for the ZTE ZXHN H188A.
- *
- * Everything shown here is mock/preview data until the real router client
- * lands behind [RouterClient]: Wi-Fi settings, connected devices, DSL line
- * info, DNS, daily usage, reboot, and a router-settings placeholder.
- */
+private enum class RouterTab(val label: String, val icon: ImageVector) {
+    OVERVIEW("الرئيسية", Icons.Default.Router),
+    WIFI("الواي فاي", Icons.Default.Wifi),
+    DEVICES_DNS("الأجهزة و DNS", Icons.Default.Devices),
+    SETTINGS("الإعدادات", Icons.Default.Settings),
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun RouterDashboard(client: RouterClient) {
+fun RouterDashboard(
+    client: RouterClient,
+    connectionSettings: RouterConnectionSettings = RouterConnectionSettings(),
+    onSaveConnectionSettings: (
+        gatewayIp: String,
+        username: String,
+        newPassword: String?,
+        useDemoMode: Boolean,
+    ) -> Unit = { _, _, _, _ -> },
+    onClearSavedPassword: () -> Unit = {},
+) {
+    var selectedTab by remember { mutableStateOf(RouterTab.OVERVIEW) }
     var snapshot by remember { mutableStateOf<RouterSnapshot?>(null) }
     var isLoading by remember { mutableStateOf(true) }
+    var isBusy by remember { mutableStateOf(false) }
     var loadError by remember { mutableStateOf<String?>(null) }
-    var notice by remember { mutableStateOf<String?>(null) }
     var refreshKey by remember { mutableIntStateOf(0) }
+    var showRebootDialog by remember { mutableStateOf(false) }
+
+    val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(client, refreshKey) {
@@ -58,197 +133,914 @@ fun RouterDashboard(client: RouterClient) {
             throw e
         } catch (e: Exception) {
             snapshot = null
-            loadError = e.message ?: "تعذر تحميل بيانات الراوتر."
+            loadError = e.message ?: "تعذر الاتصال بالراوتر."
         } finally {
             isLoading = false
         }
     }
 
+    fun showMessage(msg: String) {
+        scope.launch { snackbarHostState.showSnackbar(msg) }
+    }
+
+    if (showRebootDialog) {
+        AlertDialog(
+            onDismissRequest = { showRebootDialog = false },
+            icon = { Icon(Icons.Default.PowerSettingsNew, contentDescription = null) },
+            title = { Text("إعادة تشغيل الراوتر؟") },
+            text = {
+                Text(
+                    if (snapshot?.isMockData == true) {
+                        "أنت في وضع المعاينة التجريبي. سيتم محاكاة إعادة التشغيل فقط."
+                    } else {
+                        "سيتم فصل الإنترنت والواي فاي لمدة دقيقة إلى دقيقتين حتى يعيد الراوتر التشغيل."
+                    },
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showRebootDialog = false
+                        scope.launch {
+                            isBusy = true
+                            client.reboot()
+                                .onSuccess {
+                                    showMessage(
+                                        if (snapshot?.isMockData == true) {
+                                            "تمت محاكاة إعادة التشغيل (وضع المعاينة)."
+                                        } else {
+                                            "تم إرسال أمر إعادة التشغيل للراوتر."
+                                        },
+                                    )
+                                }
+                                .onFailure { err ->
+                                    showMessage("فشل إعادة التشغيل: ${err.message ?: "خطأ غير معروف"}")
+                                }
+                            isBusy = false
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                ) {
+                    Text("إعادة التشغيل")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRebootDialog = false }) {
+                    Text("إلغاء")
+                }
+            },
+        )
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("الراوتر H188A") },
+                title = {
+                    Column {
+                        Text(
+                            text = "Router H188A",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            text = if (connectionSettings.useDemoMode) {
+                                "وضع المعاينة (Demo)"
+                            } else {
+                                "راوتر فودافون • ${connectionSettings.gatewayIp}"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (connectionSettings.useDemoMode) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.tertiary
+                            },
+                        )
+                    }
+                },
+                actions = {
+                    IconButton(
+                        onClick = { refreshKey++ },
+                        enabled = !isLoading && !isBusy,
+                    ) {
+                        if (isLoading) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(20.dp),
+                                strokeWidth = 2.dp,
+                            )
+                        } else {
+                            Icon(Icons.Default.Refresh, contentDescription = "تحديث")
+                        }
+                    }
+                    IconButton(
+                        onClick = { showRebootDialog = true },
+                        enabled = snapshot != null && !isBusy,
+                    ) {
+                        Icon(Icons.Default.PowerSettingsNew, contentDescription = "إعادة تشغيل")
+                    }
+                },
             )
         },
-    ) { padding: PaddingValues ->
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            item {
-                Text(
-                    text = "Vodafone ZTE ZXHN H188A — scaffold preview",
-                    style = MaterialTheme.typography.titleMedium,
-                )
-                if (snapshot?.isMockData == true) {
-                    Text(
-                        text = "بيانات تجريبية للمعاينة فقط، ليست متصلة براوتر حقيقي.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.error,
+        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+        bottomBar = {
+            NavigationBar {
+                RouterTab.entries.forEach { tab ->
+                    NavigationBarItem(
+                        selected = selectedTab == tab,
+                        onClick = { selectedTab = tab },
+                        icon = { Icon(tab.icon, contentDescription = tab.label) },
+                        label = {
+                            Text(
+                                text = tab.label,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
                     )
                 }
             }
+        },
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding),
+        ) {
+            if (isBusy) {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
 
-            loadError?.let { error ->
-                item {
-                    Card(modifier = Modifier.fillMaxWidth()) {
-                        Column(modifier = Modifier.padding(16.dp)) {
+            when (selectedTab) {
+                RouterTab.OVERVIEW -> OverviewTab(
+                    snapshot = snapshot,
+                    isLoading = isLoading,
+                    loadError = loadError,
+                    onRetry = { refreshKey++ },
+                    onOpenSettings = { selectedTab = RouterTab.SETTINGS },
+                    onRebootClick = { showRebootDialog = true },
+                )
+
+                RouterTab.WIFI -> WifiTab(
+                    snapshot = snapshot,
+                    isBusy = isBusy,
+                    onSaveWifi = { update ->
+                        scope.launch {
+                            isBusy = true
+                            client.updateWifi(update)
+                                .onSuccess {
+                                    showMessage("تم تحديث إعدادات الواي فاي بنجاح.")
+                                    refreshKey++
+                                }
+                                .onFailure { err ->
+                                    showMessage("تعذر الحفظ: ${err.message ?: "خطأ غير معروف"}")
+                                }
+                            isBusy = false
+                        }
+                    },
+                )
+
+                RouterTab.DEVICES_DNS -> DevicesAndDnsTab(
+                    snapshot = snapshot,
+                    isBusy = isBusy,
+                    onToggleBlock = { device, block ->
+                        scope.launch {
+                            isBusy = true
+                            client.setDeviceBlocked(device.macAddress, block)
+                                .onSuccess {
+                                    showMessage(
+                                        if (block) "تم حظر ${device.name}" else "تم فك حظر ${device.name}",
+                                    )
+                                    refreshKey++
+                                }
+                                .onFailure { err ->
+                                    showMessage("تعذر تعديل حالة الجهاز: ${err.message ?: "خطأ"}")
+                                }
+                            isBusy = false
+                        }
+                    },
+                    onApplyDns = { primary, secondary ->
+                        scope.launch {
+                            isBusy = true
+                            client.updateDns(primary, secondary)
+                                .onSuccess {
+                                    showMessage("تم تحديث DNS إلى $primary")
+                                    refreshKey++
+                                }
+                                .onFailure { err ->
+                                    showMessage("تعذر تحديث DNS: ${err.message ?: "خطأ"}")
+                                }
+                            isBusy = false
+                        }
+                    },
+                )
+
+                RouterTab.SETTINGS -> SettingsTab(
+                    connectionSettings = connectionSettings,
+                    isBusy = isBusy,
+                    onSaveAndTest = { ip, user, pass, demo ->
+                        onSaveConnectionSettings(ip, user, pass, demo)
+                        if (demo) {
+                            showMessage("تم تفعيل وضع المعاينة التجريبي.")
+                            refreshKey++
+                        } else {
+                            scope.launch {
+                                isBusy = true
+                                // Give MainActivity composition a moment to swap client on state change
+                                kotlinx.coroutines.delay(150)
+                                refreshKey++
+                                isBusy = false
+                            }
+                            showMessage("تم حفظ الإعدادات وتحديث الاتصال.")
+                        }
+                    },
+                    onClearPassword = {
+                        onClearSavedPassword()
+                        showMessage("تم مسح كلمة السر المحفوظة.")
+                    },
+                    onRebootClick = { showRebootDialog = true },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun OverviewTab(
+    snapshot: RouterSnapshot?,
+    isLoading: Boolean,
+    loadError: String?,
+    onRetry: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onRebootClick: () -> Unit,
+) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        if (snapshot?.isMockData == true) {
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Warning,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "تعذر تحميل بيانات الراوتر: $error",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.error,
+                                text = "وضع المعاينة التجريبي",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
                             )
-                            Button(
-                                onClick = { refreshKey++ },
-                                enabled = !isLoading,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(top = 12.dp),
-                            ) {
+                            Text(
+                                text = "هذه بيانات تجريبية. للاتصال براوتر فودافون الحقيقي افتح الإعدادات.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            )
+                        }
+                        TextButton(onClick = onOpenSettings) {
+                            Text("الإعدادات")
+                        }
+                    }
+                }
+            }
+        }
+
+        if (loadError != null) {
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.errorContainer,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Text(
+                            text = "تعذر الاتصال بالراوتر",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = loadError,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(onClick = onRetry, enabled = !isLoading) {
                                 Text("إعادة المحاولة")
                             }
+                            OutlinedButton(onClick = onOpenSettings) {
+                                Text("إعدادات الاتصال")
+                            }
                         }
                     }
                 }
             }
+        }
 
-            notice?.let { text ->
-                item {
-                    Card(modifier = Modifier.fillMaxWidth()) {
+        if (snapshot == null && isLoading) {
+            item {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 48.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        CircularProgressIndicator()
+                        Spacer(Modifier.height(12.dp))
+                        Text("جارٍ قراءة بيانات الراوتر…")
+                    }
+                }
+            }
+            return@LazyColumn
+        }
+
+        val data = snapshot ?: return@LazyColumn
+
+        item {
+            SectionCard(title = "حالة الراوتر") {
+                LabelValue("الموديل", data.status.model)
+                LabelValue("الفيرموير", data.status.firmware, ltrValue = true)
+                LabelValue("الحالة", data.status.connectionState)
+                LabelValue("وقت التشغيل", data.status.uptime, ltrValue = true)
+                LabelValue("السيريال", data.status.serialNumber, ltrValue = true)
+                LabelValue("WAN IP", data.status.wanIpMasked, ltrValue = true)
+            }
+        }
+
+        item {
+            SectionCard(title = "خط الإنترنت (DSL / VDSL)") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    SpeedMetricCard(
+                        title = "التنزيل",
+                        speedMbps = data.dsl.downstreamMbps,
+                        maxMbps = data.dsl.maxDownstreamMbps,
+                        icon = Icons.Default.ArrowDownward,
+                        modifier = Modifier.weight(1f),
+                    )
+                    SpeedMetricCard(
+                        title = "الرفع",
+                        speedMbps = data.dsl.upstreamMbps,
+                        maxMbps = data.dsl.maxUpstreamMbps,
+                        icon = Icons.Default.ArrowUpward,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                val snrQuality = when {
+                    data.dsl.noiseMarginDb >= 12.0 -> "ممتاز"
+                    data.dsl.noiseMarginDb >= 8.0 -> "جيد"
+                    data.dsl.noiseMarginDb > 0.0 -> "ضعيف"
+                    else -> "--"
+                }
+                LabelValue("حالة الخط", data.dsl.lineStatus, ltrValue = true)
+                LabelValue("التعديل (Modulation)", data.dsl.modulation, ltrValue = true)
+                LabelValue("هامش الضوضاء (SNR)", "${data.dsl.noiseMarginDb} dB ($snrQuality)", ltrValue = true)
+                LabelValue("التوهين (Attenuation)", "${data.dsl.attenuationDb} dB", ltrValue = true)
+            }
+        }
+
+        item {
+            SectionCard(title = "ملخص سريع") {
+                LabelValue("شبكة الواي فاي", data.wifi.ssid, ltrValue = true)
+                LabelValue("الأجهزة المتصلة", "${data.devices.size} / ${data.wifi.maxDevices}")
+                LabelValue("DNS الأساسي", data.primaryDns, ltrValue = true)
+                LabelValue("استهلاك الجلسة", formatUsage(data.usageTodayMb), ltrValue = true)
+            }
+        }
+
+        item {
+            Button(
+                onClick = onRebootClick,
+                modifier = Modifier.fillMaxWidth(),
+                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+            ) {
+                Icon(Icons.Default.PowerSettingsNew, contentDescription = null)
+                Spacer(Modifier.width(8.dp))
+                Text("إعادة تشغيل الراوتر")
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun WifiTab(
+    snapshot: RouterSnapshot?,
+    isBusy: Boolean,
+    onSaveWifi: (WifiUpdate) -> Unit,
+) {
+    val wifi = snapshot?.wifi
+    var ssid by remember(wifi?.ssid) { mutableStateOf(wifi?.ssid ?: "") }
+    var newPassword by remember { mutableStateOf("") }
+    var showPassword by remember { mutableStateOf(false) }
+    var wifiEnabled by remember(wifi?.enabled) { mutableStateOf(wifi?.enabled ?: true) }
+    var maxDevices by remember(wifi?.maxDevices) { mutableFloatStateOf((wifi?.maxDevices ?: 32).toFloat()) }
+    var selectedSpeedLimit by remember(wifi?.speedLimitMbps) { mutableStateOf(wifi?.speedLimitMbps) }
+
+    val speedOptions: List<Int?> = listOf(null, 2, 5, 10, 15, 25)
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        item {
+            SectionCard(title = "حالة وإعدادات الواي فاي") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column {
                         Text(
-                            text = text,
-                            modifier = Modifier.padding(16.dp),
-                            style = MaterialTheme.typography.bodyMedium,
+                            text = "تشغيل شبكة الواي فاي",
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Text(
+                            text = wifi?.let { "${it.band} • ${it.channel}" } ?: "2.4 GHz + 5 GHz",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
+                    Switch(
+                        checked = wifiEnabled,
+                        onCheckedChange = { wifiEnabled = it },
+                    )
                 }
-            }
 
-            item {
-                SectionCard("حالة الراوتر") {
-                    val data = snapshot
-                    if (data == null) {
-                        Text(if (isLoading) "جارٍ التحميل…" else "لا توجد بيانات لعرضها حاليًا.")
-                    } else {
-                        LabelValue("الموديل", data.status.model)
-                        LabelValue("الفيرموير", data.status.firmware)
-                        LabelValue("الاتصال", data.status.connectionState)
-                        LabelValue("وقت التشغيل", data.status.uptime)
-                    }
-                }
-            }
+                Spacer(Modifier.height(12.dp))
 
-            item {
-                SectionCard("إعدادات الواي فاي") {
-                    val data = snapshot
-                    if (data == null) {
-                        Text("جارٍ التحميل…")
-                    } else {
-                        LabelValue("SSID", data.wifi.ssid)
-                        LabelValue("النطاق", data.wifi.band)
-                        LabelValue("حد الأجهزة", data.wifi.maxDevices.toString())
-                        LabelValue("قوة الإشارة", "${data.wifi.signalPercent}%")
-                        LabelValue(
-                            "حد السرعة",
-                            data.wifi.speedLimitMbps?.let { "$it Mbps" } ?: "غير مضبوط (mock)"
-                        )
-                    }
-                }
-            }
+                LtrTextField(
+                    value = ssid,
+                    onValueChange = { ssid = it },
+                    label = "اسم الشبكة (SSID)",
+                    modifier = Modifier.fillMaxWidth(),
+                )
 
-            item {
-                SectionCard("الأجهزة المتصلة") {
-                    val data = snapshot
-                    if (data == null || data.devices.isEmpty()) {
-                        Text("لا أجهزة معروضة في المعاينة.")
+                Spacer(Modifier.height(10.dp))
+
+                LtrTextField(
+                    value = newPassword,
+                    onValueChange = { newPassword = it },
+                    label = "كلمة سر جديدة (اختياري — اتركها فارغة للإبقاء)",
+                    visualTransformation = if (showPassword) {
+                        VisualTransformation.None
                     } else {
-                        data.devices.forEach { device ->
-                            LabelValue(device.name, "${device.connectionType} • ${device.ipMasked}")
-                            Text(
-                                text = device.macMasked,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        PasswordVisualTransformation()
+                    },
+                    trailingIcon = {
+                        IconButton(onClick = { showPassword = !showPassword }) {
+                            Icon(
+                                imageVector = if (showPassword) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                contentDescription = "إظهار/إخفاء",
                             )
                         }
-                    }
-                }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
+        }
 
-            item {
-                SectionCard("معلومات خط DSL") {
-                    val data = snapshot
-                    if (data == null) {
-                        Text("جارٍ التحميل…")
-                    } else {
-                        LabelValue("حالة الخط", data.dsl.lineStatus)
-                        LabelValue("التنزيل", "${data.dsl.downstreamMbps} Mbps")
-                        LabelValue("الرفع", "${data.dsl.upstreamMbps} Mbps")
-                        LabelValue("التوهين", "${data.dsl.attenuationDb} dB")
-                        LabelValue("هامش الضوضاء", "${data.dsl.noiseMarginDb} dB")
-                    }
+        item {
+            SectionCard(title = "حد الأجهزة والسرعة") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("الحد الأقصى للأجهزة المتصلة")
+                    AssistChip(
+                        onClick = {},
+                        label = { Text("${maxDevices.roundToInt()} جهاز") },
+                    )
                 }
-            }
+                Slider(
+                    value = maxDevices,
+                    onValueChange = { maxDevices = it },
+                    valueRange = 1f..64f,
+                    steps = 62,
+                )
 
-            item {
-                SectionCard("DNS والاستهلاك") {
-                    val data = snapshot
-                    if (data == null) {
-                        Text("جارٍ التحميل…")
-                    } else {
-                        LabelValue("DNS أساسي", data.primaryDns)
-                        LabelValue("DNS احتياطي", data.secondaryDns)
-                        LabelValue("استهلاك اليوم", "${data.usageTodayMb} MB")
-                    }
-                }
-            }
+                HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
 
-            item {
-                SectionCard("إجراءات") {
-                    Button(
-                        onClick = {
-                            scope.launch {
-                                client.reboot().onSuccess {
-                                    notice = "طلب إعادة التشغيل: هذه معاينة تجريبية، لم يُرسَل شيء للراوتر."
-                                }.onFailure {
-                                    notice = "تعذر تنفيذ إعادة التشغيل في المعاينة."
-                                }
-                            }
-                        },
-                        enabled = snapshot != null,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text("إعادة تشغيل الراوتر (قريبًا — mock)")
-                    }
-                    // Phase 2 only, and only with Ahmed's explicit confirmation.
-                    OutlinedButton(
-                        onClick = { },
-                        enabled = false,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text("ضبط المصنع (مرحلة تانية)")
-                    }
-                    OutlinedButton(
-                        onClick = { },
-                        enabled = false,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text("إعداد ISP (مرحلة تانية)")
-                    }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Default.Speed,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                    Spacer(Modifier.width(8.dp))
                     Text(
-                        text = "ضبط المصنع وإعداد ISP بعد النسخة الأولى، وبتأكيد صريح قبل أي تنفيذ.",
-                        style = MaterialTheme.typography.bodySmall,
+                        text = "تحديد سرعة الواي فاي",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    speedOptions.forEach { limit ->
+                        FilterChip(
+                            selected = selectedSpeedLimit == limit,
+                            onClick = { selectedSpeedLimit = limit },
+                            label = {
+                                Text(if (limit == null) "بدون حد" else "$limit Mbps")
+                            },
+                        )
+                    }
+                }
+            }
+        }
+
+        item {
+            Button(
+                onClick = {
+                    onSaveWifi(
+                        WifiUpdate(
+                            ssid = ssid,
+                            password = newPassword.takeIf { it.isNotEmpty() },
+                            maxDevices = maxDevices.roundToInt(),
+                            speedLimitMbps = selectedSpeedLimit,
+                            enabled = wifiEnabled,
+                        ),
+                    )
+                },
+                enabled = !isBusy && snapshot != null,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("حفظ إعدادات الواي فاي")
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DevicesAndDnsTab(
+    snapshot: RouterSnapshot?,
+    isBusy: Boolean,
+    onToggleBlock: (ConnectedDevice, Boolean) -> Unit,
+    onApplyDns: (String, String) -> Unit,
+) {
+    var searchQuery by remember { mutableStateOf("") }
+    var primaryDns by remember(snapshot?.primaryDns) {
+        mutableStateOf(snapshot?.primaryDns?.takeUnless { it == "—" } ?: "")
+    }
+    var secondaryDns by remember(snapshot?.secondaryDns) {
+        mutableStateOf(snapshot?.secondaryDns?.takeUnless { it == "—" } ?: "")
+    }
+
+    val devices = snapshot?.devices.orEmpty().filter { dev ->
+        searchQuery.isBlank() ||
+            dev.name.contains(searchQuery, ignoreCase = true) ||
+            dev.ipMasked.contains(searchQuery, ignoreCase = true) ||
+            dev.macMasked.contains(searchQuery, ignoreCase = true)
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        item {
+            SectionCard(title = "الأجهزة المتصلة (${snapshot?.devices?.size ?: 0})") {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = { Text("ابحث بالاسم أو IP أو MAC") },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+
+        if (devices.isEmpty()) {
+            item {
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = "لا توجد أجهزة مطابقة للبحث.",
+                        modifier = Modifier.padding(16.dp),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
-
-            item {
-                SectionCard("إعدادات الراوتر") {
-                    Text("صفحة إعدادات placeholder — تُربط بعميل الراوتر الحقيقي لاحقًا من غير تخزين بيانات دخول في الكود أو GitHub.")
+        } else {
+            items(devices, key = { it.macAddress }) { device ->
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (device.isBlocked) Icons.Default.Block else Icons.Default.Devices,
+                            contentDescription = null,
+                            tint = if (device.isBlocked) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.primary
+                            },
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = device.name,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                Text(
+                                    text = "${device.connectionType} • ${device.ipMasked}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Text(
+                                    text = device.macMasked,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = { onToggleBlock(device, !device.isBlocked) },
+                            enabled = !isBusy,
+                        ) {
+                            Text(if (device.isBlocked) "فك الحظر" else "حظر")
+                        }
+                    }
                 }
+            }
+        }
+
+        item {
+            SectionCard(title = "إعدادات DNS السريعة") {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.Dns, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "اختر DNS جاهز بضغطة واحدة",
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    DnsPresets.all.forEach { preset ->
+                        val selected = primaryDns == preset.primary
+                        FilterChip(
+                            selected = selected,
+                            onClick = {
+                                primaryDns = preset.primary
+                                secondaryDns = preset.secondary
+                            },
+                            label = { Text(preset.name) },
+                        )
+                    }
+                }
+                DnsPresets.all.firstOrNull { it.primary == primaryDns }?.let { activePreset ->
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = activePreset.description,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.tertiary,
+                    )
+                }
+
+                Spacer(Modifier.height(10.dp))
+                LtrTextField(
+                    value = primaryDns,
+                    onValueChange = { primaryDns = it },
+                    label = "DNS الأساسي",
+                    keyboardType = KeyboardType.Number,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(8.dp))
+                LtrTextField(
+                    value = secondaryDns,
+                    onValueChange = { secondaryDns = it },
+                    label = "DNS الاحتياطي",
+                    keyboardType = KeyboardType.Number,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(12.dp))
+                Button(
+                    onClick = { onApplyDns(primaryDns, secondaryDns) },
+                    enabled = !isBusy && primaryDns.isNotBlank(),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("تطبيق إعدادات DNS")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsTab(
+    connectionSettings: RouterConnectionSettings,
+    isBusy: Boolean,
+    onSaveAndTest: (
+        gatewayIp: String,
+        username: String,
+        newPassword: String?,
+        useDemoMode: Boolean,
+    ) -> Unit,
+    onClearPassword: () -> Unit,
+    onRebootClick: () -> Unit,
+) {
+    var useDemoMode by remember(connectionSettings.useDemoMode) {
+        mutableStateOf(connectionSettings.useDemoMode)
+    }
+    var gatewayIp by remember(connectionSettings.gatewayIp) {
+        mutableStateOf(connectionSettings.gatewayIp)
+    }
+    var username by remember(connectionSettings.username) {
+        mutableStateOf(connectionSettings.username)
+    }
+    var passwordInput by remember { mutableStateOf("") }
+    var showPassword by remember { mutableStateOf(false) }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        item {
+            SectionCard(title = "الاتصال براوتر فودافون H188A") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "وضع المعاينة التجريبي (Demo)",
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Text(
+                            text = "عطّله للاتصال الفعلي بالراوتر عبر الشبكة المحلية",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = useDemoMode,
+                        onCheckedChange = { useDemoMode = it },
+                    )
+                }
+
+                Spacer(Modifier.height(12.dp))
+
+                LtrTextField(
+                    value = gatewayIp,
+                    onValueChange = { gatewayIp = it },
+                    label = "عنوان الراوتر (Gateway IP)",
+                    keyboardType = KeyboardType.Number,
+                    enabled = !useDemoMode,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(8.dp))
+                LtrTextField(
+                    value = username,
+                    onValueChange = { username = it },
+                    label = "اسم المستخدم (مثل vodafone)",
+                    enabled = !useDemoMode,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(8.dp))
+                LtrTextField(
+                    value = passwordInput,
+                    onValueChange = { passwordInput = it },
+                    label = if (connectionSettings.hasSavedPassword) {
+                        "كلمة سر جديدة (محفوظة مشفرة — اتركها فارغة للإبقاء)"
+                    } else {
+                        "كلمة سر الراوتر"
+                    },
+                    enabled = !useDemoMode,
+                    visualTransformation = if (showPassword) {
+                        VisualTransformation.None
+                    } else {
+                        PasswordVisualTransformation()
+                    },
+                    trailingIcon = {
+                        IconButton(onClick = { showPassword = !showPassword }) {
+                            Icon(
+                                imageVector = if (showPassword) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                contentDescription = "إظهار/إخفاء",
+                            )
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                if (connectionSettings.hasSavedPassword) {
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.CheckCircle,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.tertiary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = "كلمة السر مشفرة محليًا عبر Android Keystore",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.tertiary,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(onClick = onClearPassword) {
+                            Text("مسح")
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(12.dp))
+                Button(
+                    onClick = {
+                        onSaveAndTest(
+                            gatewayIp,
+                            username,
+                            passwordInput.takeIf { it.isNotEmpty() },
+                            useDemoMode,
+                        )
+                        passwordInput = ""
+                    },
+                    enabled = !isBusy,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(if (useDemoMode) "حفظ وضع المعاينة" else "حفظ والاتصال بالراوتر")
+                }
+            }
+        }
+
+        item {
+            SectionCard(title = "إجراءات النظام") {
+                Button(
+                    onClick = onRebootClick,
+                    enabled = !isBusy,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Default.PowerSettingsNew, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("إعادة تشغيل الراوتر")
+                }
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = {},
+                    enabled = false,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("ضبط المصنع (المرحلة الثانية)")
+                }
+                Spacer(Modifier.height(6.dp))
+                OutlinedButton(
+                    onClick = {},
+                    enabled = false,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("إعداد ISP (المرحلة الثانية)")
+                }
+            }
+        }
+
+        item {
+            SectionCard(title = "حول التطبيق") {
+                LabelValue("الإصدار", "0.2.0", ltrValue = true)
+                LabelValue("الجهاز المستهدف", "Vodafone ZTE ZXHN H188A", ltrValue = true)
+                LabelValue("الفيرموير", "H188A V2.1.1P9N3_VDF", ltrValue = true)
             }
         }
     }
@@ -264,7 +1056,8 @@ private fun SectionCard(
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier.padding(bottom = 8.dp),
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(bottom = 10.dp),
             )
             content()
         }
@@ -272,11 +1065,58 @@ private fun SectionCard(
 }
 
 @Composable
-private fun LabelValue(label: String, value: String) {
+private fun SpeedMetricCard(
+    title: String,
+    speedMbps: Double,
+    maxMbps: Double,
+    icon: ImageVector,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier,
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surfaceVariant,
+    ) {
+        Column(modifier = Modifier.padding(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(title, style = MaterialTheme.typography.labelLarge)
+            }
+            Spacer(Modifier.height(6.dp))
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                Text(
+                    text = "$speedMbps Mbps",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                )
+                if (maxMbps > 0.0) {
+                    Text(
+                        text = "Max: $maxMbps Mbps",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LabelValue(
+    label: String,
+    value: String,
+    ltrValue: Boolean = false,
+) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 2.dp),
+            .padding(vertical = 3.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Text(
@@ -287,12 +1127,61 @@ private fun LabelValue(label: String, value: String) {
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
-        Text(
-            text = value,
-            style = MaterialTheme.typography.bodyMedium,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
+        if (ltrValue) {
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                Text(
+                    text = value,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        } else {
+            Text(
+                text = value,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun LtrTextField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: String,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    keyboardType: KeyboardType = KeyboardType.Text,
+    visualTransformation: VisualTransformation = VisualTransformation.None,
+    trailingIcon: (@Composable () -> Unit)? = null,
+) {
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+        OutlinedTextField(
+            value = value,
+            onValueChange = onValueChange,
+            label = { Text(label) },
+            enabled = enabled,
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
+            visualTransformation = visualTransformation,
+            trailingIcon = trailingIcon,
+            modifier = modifier,
         )
+    }
+}
+
+private fun formatUsage(mb: Int): String {
+    return if (mb >= 1024) {
+        val gb = kotlin.math.round((mb / 1024.0) * 100.0) / 100.0
+        "$gb GB"
+    } else {
+        "$mb MB"
     }
 }
