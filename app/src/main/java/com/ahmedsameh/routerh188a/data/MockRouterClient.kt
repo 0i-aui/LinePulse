@@ -115,6 +115,7 @@ class MockRouterClient : RouterClient {
                 ssid5g = cleanSsid5g,
                 enabled5g = update.enabled5g,
                 channel5g = update.channel5g,
+                hidden5g = update.hidden5g,
             ),
         )
         Result.success(Unit)

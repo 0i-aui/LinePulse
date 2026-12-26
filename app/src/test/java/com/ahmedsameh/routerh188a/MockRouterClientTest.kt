@@ -87,6 +87,7 @@ class MockRouterClientTest {
                 ssid5g = "Home5G",
                 password5g = "secret5g123",
                 enabled5g = false,
+                hidden5g = true,
             ),
         )
         assertTrue(res.isSuccess)
@@ -97,6 +98,7 @@ class MockRouterClientTest {
         assertTrue(wifi.hidden)
         assertEquals("Home5G", wifi.ssid5g)
         assertFalse(wifi.enabled5g)
+        assertTrue(wifi.hidden5g)
     }
 
     @Test

@@ -35,6 +35,7 @@ data class WifiSettings(
     val ssid5g: String? = null,
     val enabled5g: Boolean = false,
     val channel5g: String = "Auto",
+    val hidden5g: Boolean = false,
     val viewName24g: String? = null,
     val viewName5g: String? = null,
 )
@@ -52,6 +53,7 @@ data class WifiUpdate(
     val password5g: String? = null,
     val enabled5g: Boolean = false,
     val channel5g: String = "Auto",
+    val hidden5g: Boolean = false,
 )
 
 data class ConnectedDevice(

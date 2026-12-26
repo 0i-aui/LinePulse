@@ -88,6 +88,25 @@ class SecureCredentialsStore(context: Context) {
             .apply()
     }
 
+    fun loadDeviceAliases(): Map<String, String> {
+        val raw = prefs.all
+        return buildMap {
+            for ((k, v) in raw) {
+                if (k.startsWith(ALIAS_PREFIX) && v is String && v.isNotBlank()) {
+                    put(k.removePrefix(ALIAS_PREFIX), v)
+                }
+            }
+        }
+    }
+
+    fun saveDeviceAlias(macAddress: String, alias: String) {
+        val key = ALIAS_PREFIX + NetworkValidators.normalizeMac(macAddress)
+        val trimmed = alias.trim()
+        prefs.edit().apply {
+            if (trimmed.isEmpty()) remove(key) else putString(key, trimmed)
+        }.apply()
+    }
+
     private fun getOrCreateKey(): SecretKey {
         val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
         (keyStore.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }
@@ -113,6 +132,7 @@ class SecureCredentialsStore(context: Context) {
         private const val KEY_PASSWORD_IV = "password_iv"
         private const val KEY_DEMO_MODE = "demo_mode"
         private const val KEY_THEME_MODE = "theme_mode"
+        private const val ALIAS_PREFIX = "alias_"
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
         private const val KEY_ALIAS = "router_h188a_cred_key"
         private const val TRANSFORMATION = "AES/GCM/NoPadding"

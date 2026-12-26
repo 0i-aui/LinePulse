@@ -10,6 +10,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import com.ahmedsameh.routerh188a.data.MockRouterClient
+import com.ahmedsameh.routerh188a.data.NetworkDiagnostics
 import com.ahmedsameh.routerh188a.data.RouterClient
 import com.ahmedsameh.routerh188a.data.SecureCredentialsStore
 import com.ahmedsameh.routerh188a.data.ZteH188aClient
@@ -23,6 +24,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             val credentialsStore = remember { SecureCredentialsStore(applicationContext) }
             var settings by remember { mutableStateOf(credentialsStore.loadSettings()) }
+            var deviceAliases by remember { mutableStateOf(credentialsStore.loadDeviceAliases()) }
             var clientVersion by remember { mutableIntStateOf(0) }
 
             val client: RouterClient = remember(settings, clientVersion) {
@@ -41,6 +43,8 @@ class MainActivity : ComponentActivity() {
                 RouterDashboard(
                     client = client,
                     connectionSettings = settings,
+                    deviceAliases = deviceAliases,
+                    isOnLocalNetwork = { NetworkDiagnostics.isOnLocalNetwork(applicationContext) },
                     onSaveConnectionSettings = { gatewayIp, username, newPassword, useDemoMode ->
                         credentialsStore.saveSettings(
                             gatewayIp = gatewayIp,
@@ -72,6 +76,10 @@ class MainActivity : ComponentActivity() {
                         credentialsStore.clearPassword()
                         settings = credentialsStore.loadSettings()
                         clientVersion++
+                    },
+                    onSaveDeviceAlias = { mac, alias ->
+                        credentialsStore.saveDeviceAlias(mac, alias)
+                        deviceAliases = credentialsStore.loadDeviceAliases()
                     },
                 )
             }
