@@ -2,6 +2,9 @@ package com.ahmedsameh.routerh188a.ui
 
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,8 +21,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -134,7 +139,7 @@ fun RouterDashboard(
     client: RouterClient,
     connectionSettings: RouterConnectionSettings = RouterConnectionSettings(),
     deviceAliases: Map<String, String> = emptyMap(),
-    isOnLocalNetwork: () -> Boolean = { true },
+    isOnLocalNetwork: Boolean = true,
     onSaveConnectionSettings: (
         gatewayIp: String,
         username: String,
@@ -152,6 +157,10 @@ fun RouterDashboard(
     onSaveDeviceAlias: (macAddress: String, alias: String) -> Unit = { _, _ -> },
 ) {
     var selectedTab by remember { mutableStateOf(RouterTab.OVERVIEW) }
+    val overviewListState = rememberLazyListState()
+    val wifiListState = rememberLazyListState()
+    val devicesListState = rememberLazyListState()
+    val settingsListState = rememberLazyListState()
     var snapshot by remember { mutableStateOf<RouterSnapshot?>(null) }
     var isLoading by remember { mutableStateOf(true) }
     var isBusy by remember { mutableStateOf(false) }
@@ -515,122 +524,132 @@ fun RouterDashboard(
                 },
                 modifier = Modifier.fillMaxSize(),
             ) {
-                when (selectedTab) {
-                    RouterTab.OVERVIEW -> OverviewTab(
-                        snapshot = snapshot,
-                        isLoading = isLoading,
-                        loadError = loadError,
-                        hideSensitiveInfo = hideSensitiveInfo,
-                        showMobileDataWarning = !connectionSettings.useDemoMode && !isOnLocalNetwork(),
-                        onCopiedMessage = ::showMessage,
-                        onRetry = { refreshKey++ },
-                        onOpenSettings = { selectedTab = RouterTab.SETTINGS },
-                        onReconnectClick = { showReconnectDialog = true },
-                        onRebootClick = { showRebootDialog = true },
-                    )
+                Crossfade(
+                    targetState = selectedTab,
+                    animationSpec = tween(durationMillis = 160),
+                    label = "router_tab_crossfade",
+                ) { tab ->
+                    when (tab) {
+                        RouterTab.OVERVIEW -> OverviewTab(
+                            snapshot = snapshot,
+                            listState = overviewListState,
+                            isLoading = isLoading,
+                            loadError = loadError,
+                            hideSensitiveInfo = hideSensitiveInfo,
+                            showMobileDataWarning = !connectionSettings.useDemoMode && !isOnLocalNetwork,
+                            onCopiedMessage = ::showMessage,
+                            onRetry = { refreshKey++ },
+                            onOpenSettings = { selectedTab = RouterTab.SETTINGS },
+                            onReconnectClick = { showReconnectDialog = true },
+                            onRebootClick = { showRebootDialog = true },
+                        )
 
-                    RouterTab.WIFI -> WifiTab(
-                        snapshot = snapshot,
-                        isBusy = isBusy,
-                        saveSuccessCount = wifiSaveCount,
-                        onCopiedMessage = ::showMessage,
-                        onSaveWifi = { update ->
-                            scope.launch {
-                                isBusy = true
-                                client.updateWifi(update)
-                                    .onSuccess {
-                                        wifiSaveCount++
-                                        showMessage("تم تحديث إعدادات الواي فاي بنجاح.")
-                                        refreshKey++
-                                    }
-                                    .onFailure { err ->
-                                        showMessage("تعذر الحفظ: ${err.message ?: "خطأ غير معروف"}")
-                                    }
-                                isBusy = false
-                            }
-                        },
-                    )
-
-                    RouterTab.DEVICES_DNS -> DevicesAndDnsTab(
-                        snapshot = snapshot,
-                        gatewayIp = connectionSettings.gatewayIp,
-                        deviceAliases = deviceAliases,
-                        isBusy = isBusy,
-                        hideSensitiveInfo = hideSensitiveInfo,
-                        onCopiedMessage = ::showMessage,
-                        onManualBlockClick = { showManualBlockDialog = true },
-                        onRenameDevice = { device ->
-                            deviceToRename = device
-                            aliasInput = deviceAliases[NetworkValidators.normalizeMac(device.macAddress)] ?: ""
-                        },
-                        onToggleBlock = { device, block ->
-                            if (block) {
-                                deviceToBlock = device
-                            } else {
+                        RouterTab.WIFI -> WifiTab(
+                            snapshot = snapshot,
+                            listState = wifiListState,
+                            isBusy = isBusy,
+                            saveSuccessCount = wifiSaveCount,
+                            onCopiedMessage = ::showMessage,
+                            onSaveWifi = { update ->
                                 scope.launch {
                                     isBusy = true
-                                    client.setDeviceBlocked(device.macAddress, false)
+                                    client.updateWifi(update)
                                         .onSuccess {
-                                            showMessage("تم فك حظر ${device.name}")
+                                            wifiSaveCount++
+                                            showMessage("تم تحديث إعدادات الواي فاي بنجاح.")
                                             refreshKey++
                                         }
                                         .onFailure { err ->
-                                            showMessage("تعذر فك الحظر: ${err.message ?: "خطأ"}")
+                                            showMessage("تعذر الحفظ: ${err.message ?: "خطأ غير معروف"}")
                                         }
                                     isBusy = false
                                 }
-                            }
-                        },
-                        onApplyDns = { primary, secondary ->
-                            scope.launch {
-                                isBusy = true
-                                client.updateDns(primary, secondary)
-                                    .onSuccess {
-                                        showMessage("تم تحديث DNS إلى $primary")
-                                        refreshKey++
-                                    }
-                                    .onFailure { err ->
-                                        showMessage("تعذر تحديث DNS: ${err.message ?: "خطأ"}")
-                                    }
-                                isBusy = false
-                            }
-                        },
-                    )
+                            },
+                        )
 
-                    RouterTab.SETTINGS -> SettingsTab(
-                        connectionSettings = connectionSettings,
-                        isBusy = isBusy,
-                        testResultMessage = testResultMessage,
-                        onSaveAndTest = { ip, user, pass, demo ->
-                            testResultMessage = null
-                            onSaveConnectionSettings(ip, user, pass, demo)
-                            if (demo) {
-                                showMessage("تم تفعيل وضع المعاينة التجريبي.")
-                            } else {
-                                showMessage("تم حفظ الإعدادات وتحديث الاتصال.")
-                            }
-                        },
-                        onTestConnection = { ip, user, pass, demo ->
-                            scope.launch {
-                                isBusy = true
+                        RouterTab.DEVICES_DNS -> DevicesAndDnsTab(
+                            snapshot = snapshot,
+                            listState = devicesListState,
+                            gatewayIp = connectionSettings.gatewayIp,
+                            deviceAliases = deviceAliases,
+                            isBusy = isBusy,
+                            hideSensitiveInfo = hideSensitiveInfo,
+                            onCopiedMessage = ::showMessage,
+                            onManualBlockClick = { showManualBlockDialog = true },
+                            onRenameDevice = { device ->
+                                deviceToRename = device
+                                aliasInput = deviceAliases[NetworkValidators.normalizeMac(device.macAddress)] ?: ""
+                            },
+                            onToggleBlock = { device, block ->
+                                if (block) {
+                                    deviceToBlock = device
+                                } else {
+                                    scope.launch {
+                                        isBusy = true
+                                        client.setDeviceBlocked(device.macAddress, false)
+                                            .onSuccess {
+                                                showMessage("تم فك حظر ${device.name}")
+                                                refreshKey++
+                                            }
+                                            .onFailure { err ->
+                                                showMessage("تعذر فك الحظر: ${err.message ?: "خطأ"}")
+                                            }
+                                        isBusy = false
+                                    }
+                                }
+                            },
+                            onApplyDns = { primary, secondary ->
+                                scope.launch {
+                                    isBusy = true
+                                    client.updateDns(primary, secondary)
+                                        .onSuccess {
+                                            showMessage("تم تحديث DNS إلى $primary")
+                                            refreshKey++
+                                        }
+                                        .onFailure { err ->
+                                            showMessage("تعذر تحديث DNS: ${err.message ?: "خطأ"}")
+                                        }
+                                    isBusy = false
+                                }
+                            },
+                        )
+
+                        RouterTab.SETTINGS -> SettingsTab(
+                            connectionSettings = connectionSettings,
+                            listState = settingsListState,
+                            isBusy = isBusy,
+                            testResultMessage = testResultMessage,
+                            onSaveAndTest = { ip, user, pass, demo ->
                                 testResultMessage = null
-                                onTestConnectionDraft(ip, user, pass, demo)
-                                    .onSuccess { st: RouterStatus ->
-                                        testResultMessage = "نجح الاتصال: ${st.model} (${st.firmware}) • وقت التشغيل ${st.uptime}"
-                                    }
-                                    .onFailure { err ->
-                                        testResultMessage = "فشل الاختبار: ${err.message ?: "تعذر الوصول للراوتر"}"
-                                    }
-                                isBusy = false
-                            }
-                        },
-                        onThemeModeChange = onThemeModeChange,
-                        onClearPassword = {
-                            onClearSavedPassword()
-                            showMessage("تم مسح كلمة السر المحفوظة.")
-                        },
-                        onRebootClick = { showRebootDialog = true },
-                    )
+                                onSaveConnectionSettings(ip, user, pass, demo)
+                                if (demo) {
+                                    showMessage("تم تفعيل وضع المعاينة التجريبي.")
+                                } else {
+                                    showMessage("تم حفظ الإعدادات وتحديث الاتصال.")
+                                }
+                            },
+                            onTestConnection = { ip, user, pass, demo ->
+                                scope.launch {
+                                    isBusy = true
+                                    testResultMessage = null
+                                    onTestConnectionDraft(ip, user, pass, demo)
+                                        .onSuccess { st: RouterStatus ->
+                                            testResultMessage = "نجح الاتصال: ${st.model} (${st.firmware}) • وقت التشغيل ${st.uptime}"
+                                        }
+                                        .onFailure { err ->
+                                            testResultMessage = "فشل الاختبار: ${err.message ?: "تعذر الوصول للراوتر"}"
+                                        }
+                                    isBusy = false
+                                }
+                            },
+                            onThemeModeChange = onThemeModeChange,
+                            onClearPassword = {
+                                onClearSavedPassword()
+                                showMessage("تم مسح كلمة السر المحفوظة.")
+                            },
+                            onRebootClick = { showRebootDialog = true },
+                        )
+                    }
                 }
             }
         }
@@ -785,7 +804,7 @@ private fun OverviewTab(
         }
 
         val data = snapshot ?: return@LazyColumn
-        val health = data.dsl.evaluateHealth()
+        val health = remember(data.dsl) { data.dsl.evaluateHealth() }
 
         item {
             SectionCard(title = "حالة الراوتر") {
@@ -943,6 +962,7 @@ private fun OverviewTab(
 @Composable
 private fun WifiTab(
     snapshot: RouterSnapshot?,
+    listState: LazyListState,
     isBusy: Boolean,
     saveSuccessCount: Int,
     onCopiedMessage: (String) -> Unit,
@@ -984,6 +1004,7 @@ private fun WifiTab(
     val powerOptions = listOf(20, 40, 60, 80, 100)
 
     LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
             .imePadding(),
@@ -1337,6 +1358,7 @@ private fun WifiTab(
 @Composable
 private fun DevicesAndDnsTab(
     snapshot: RouterSnapshot?,
+    listState: LazyListState,
     gatewayIp: String,
     deviceAliases: Map<String, String>,
     isBusy: Boolean,
@@ -1361,27 +1383,30 @@ private fun DevicesAndDnsTab(
     var isPinging by remember { mutableStateOf(false) }
 
     val allDevices = snapshot?.devices.orEmpty()
-    val devices = allDevices.filter { dev ->
-        val alias = deviceAliases[NetworkValidators.normalizeMac(dev.macAddress)]
-        val displayName = alias ?: dev.name
-        val matchesFilter = when (deviceFilter) {
-            DeviceFilter.ALL -> true
-            DeviceFilter.ONLINE -> dev.isOnline && !dev.isBlocked
-            DeviceFilter.BLOCKED -> dev.isBlocked
+    val devices = remember(allDevices, deviceAliases, deviceFilter, searchQuery) {
+        allDevices.filter { dev ->
+            val alias = deviceAliases[NetworkValidators.normalizeMac(dev.macAddress)]
+            val displayName = alias ?: dev.name
+            val matchesFilter = when (deviceFilter) {
+                DeviceFilter.ALL -> true
+                DeviceFilter.ONLINE -> dev.isOnline && !dev.isBlocked
+                DeviceFilter.BLOCKED -> dev.isBlocked
+            }
+            val matchesSearch = searchQuery.isBlank() ||
+                displayName.contains(searchQuery, ignoreCase = true) ||
+                dev.name.contains(searchQuery, ignoreCase = true) ||
+                dev.ipMasked.contains(searchQuery, ignoreCase = true) ||
+                dev.macMasked.contains(searchQuery, ignoreCase = true) ||
+                dev.macAddress.contains(searchQuery, ignoreCase = true)
+            matchesFilter && matchesSearch
         }
-        val matchesSearch = searchQuery.isBlank() ||
-            displayName.contains(searchQuery, ignoreCase = true) ||
-            dev.name.contains(searchQuery, ignoreCase = true) ||
-            dev.ipMasked.contains(searchQuery, ignoreCase = true) ||
-            dev.macMasked.contains(searchQuery, ignoreCase = true) ||
-            dev.macAddress.contains(searchQuery, ignoreCase = true)
-        matchesFilter && matchesSearch
     }
 
     val primaryValid = primaryDns.isBlank() || NetworkValidators.isValidIpv4(primaryDns)
     val secondaryValid = secondaryDns.isBlank() || NetworkValidators.isValidIpv4(secondaryDns)
 
     LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
             .imePadding(),
@@ -1659,6 +1684,7 @@ private fun DevicesAndDnsTab(
 @Composable
 private fun SettingsTab(
     connectionSettings: RouterConnectionSettings,
+    listState: LazyListState,
     isBusy: Boolean,
     testResultMessage: String?,
     onSaveAndTest: (
@@ -1694,6 +1720,7 @@ private fun SettingsTab(
     val gatewayPresets = listOf("192.168.1.1", "192.168.0.1", "192.168.1.254")
 
     LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
             .imePadding(),
@@ -1984,9 +2011,14 @@ private fun SpeedMetricCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Spacer(Modifier.height(6.dp))
-                    val ratio = (speedMbps / maxMbps).toFloat().coerceIn(0f, 1f)
+                    val targetRatio = (speedMbps / maxMbps).toFloat().coerceIn(0f, 1f)
+                    val animatedRatio by animateFloatAsState(
+                        targetValue = targetRatio,
+                        animationSpec = tween(durationMillis = 350),
+                        label = "speed_ratio",
+                    )
                     LinearProgressIndicator(
-                        progress = { ratio },
+                        progress = { animatedRatio },
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
