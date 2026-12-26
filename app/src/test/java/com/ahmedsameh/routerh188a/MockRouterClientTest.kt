@@ -70,4 +70,32 @@ class MockRouterClientTest {
         assertTrue(client.setDeviceBlocked(firstMac, false).isSuccess)
         assertFalse(client.snapshot().devices.first().isBlocked)
     }
+
+    @Test
+    fun updateWifi_updates5gChannelPowerAndHidden() = runTest {
+        val client = MockRouterClient()
+        val res = client.updateWifi(
+            WifiUpdate(
+                ssid = "Home24",
+                password = null,
+                maxDevices = 20,
+                speedLimitMbps = null,
+                enabled = true,
+                signalPercent = 60,
+                channel = "11",
+                hidden = true,
+                ssid5g = "Home5G",
+                password5g = "secret5g123",
+                enabled5g = false,
+            ),
+        )
+        assertTrue(res.isSuccess)
+        val wifi = client.snapshot().wifi
+        assertEquals("Home24", wifi.ssid)
+        assertEquals(60, wifi.signalPercent)
+        assertEquals("11", wifi.channel)
+        assertTrue(wifi.hidden)
+        assertEquals("Home5G", wifi.ssid5g)
+        assertFalse(wifi.enabled5g)
+    }
 }

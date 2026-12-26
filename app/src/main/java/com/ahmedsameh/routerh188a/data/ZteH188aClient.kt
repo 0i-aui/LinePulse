@@ -38,11 +38,13 @@ class ZteH188aClient(
             val devListXml = fetchMenuData("home_lan_devices_t.lua")
             val dhcpXml = fetchMenuData("lan_dhcp_t.lua")
             val wanXml = fetchMenuData("status_wan_info_t.lua")
+            val macFilterXml = runCatching { fetchMenuData("wlan_mac_filter_t.lua") }.getOrDefault("")
 
             val status = ZteH188aParser.parseStatus(devXml + "\n" + wanXml, gatewayIp)
             val dsl = ZteH188aParser.parseDslInfo(dslXml)
             val wifi = ZteH188aParser.parseWifiSettings(wifiXml)
-            val devices = ZteH188aParser.parseConnectedDevices(devListXml)
+            val blockedMacs = ZteH188aParser.parseBlockedMacs(macFilterXml)
+            val devices = ZteH188aParser.parseConnectedDevices(devListXml, blockedMacs)
             val (primaryDns, secondaryDns) = ZteH188aParser.parseDns(dhcpXml)
             val usageMb = ZteH188aParser.parseUsageTodayMb(wanXml)
 
@@ -66,7 +68,8 @@ class ZteH188aClient(
                 cookies.clear()
                 ensureLoggedInLocked()
                 val devXml = fetchMenuData("status_dev_info_t.lua")
-                ZteH188aParser.parseStatus(devXml, gatewayIp)
+                val wanXml = runCatching { fetchMenuData("status_wan_info_t.lua") }.getOrDefault("")
+                ZteH188aParser.parseStatus(devXml + "\n" + wanXml, gatewayIp)
             }
         }
     }
@@ -75,23 +78,53 @@ class ZteH188aClient(
         runCatching {
             mutex.withLock {
                 ensureLoggedInLocked()
-                val token = fetchSessionToken("wlan_basic_adconf_t.lua")
-                val fields = linkedMapOf(
+                val cleanSsid = update.ssid.trim()
+                if (cleanSsid.isEmpty()) {
+                    throw IllegalArgumentException("اسم الشبكة (SSID) لا يمكن أن يكون فارغًا.")
+                }
+                if (!update.password.isNullOrEmpty() && update.password.length < 8) {
+                    throw IllegalArgumentException("كلمة سر الواي فاي يجب أن تكون 8 أحرف على الأقل.")
+                }
+                if (!update.password5g.isNullOrEmpty() && update.password5g.length < 8) {
+                    throw IllegalArgumentException("كلمة سر شبكة 5G يجب أن تكون 8 أحرف على الأقل.")
+                }
+
+                val currentWifiXml = runCatching { fetchMenuData("wlan_basic_adconf_t.lua") }.getOrDefault("")
+                val currentWifi = ZteH188aParser.parseWifiSettings(currentWifiXml)
+
+                val fields24g = linkedMapOf(
                     "IF_ACTION" to "Apply",
                     "Enable" to if (update.enabled) "1" else "0",
-                    "ESSID" to update.ssid.trim(),
+                    "ESSID" to cleanSsid,
                     "MaxUserNum" to update.maxDevices.coerceIn(1, 64).toString(),
+                    "TxPower" to update.signalPercent.coerceIn(20, 100).toString(),
+                    "ESSIDHideEnable" to if (update.hidden) "1" else "0",
+                    "Channel" to if (update.channel.equals("Auto", ignoreCase = true)) "0" else update.channel,
                 )
+                currentWifi.viewName24g?.let { fields24g["ViewName"] = it }
                 if (!update.password.isNullOrEmpty()) {
-                    fields["KeyPassphrase"] = update.password
+                    fields24g["KeyPassphrase"] = update.password
                 }
                 if (update.speedLimitMbps != null) {
-                    fields["RateLimit"] = update.speedLimitMbps.toString()
+                    fields24g["RateLimit"] = update.speedLimitMbps.toString()
                 }
-                if (token != null) {
-                    fields["_sessionTmpToken"] = token
+                postMenuDataWithRetry("wlan_basic_adconf_t.lua", fields24g)
+
+                val ssid5g = update.ssid5g?.trim()
+                if (!ssid5g.isNullOrEmpty() && currentWifi.viewName5g != null) {
+                    val fields5g = linkedMapOf(
+                        "IF_ACTION" to "Apply",
+                        "ViewName" to currentWifi.viewName5g,
+                        "Enable" to if (update.enabled5g) "1" else "0",
+                        "ESSID" to ssid5g,
+                        "MaxUserNum" to update.maxDevices.coerceIn(1, 64).toString(),
+                        "TxPower" to update.signalPercent.coerceIn(20, 100).toString(),
+                    )
+                    if (!update.password5g.isNullOrEmpty()) {
+                        fields5g["KeyPassphrase"] = update.password5g
+                    }
+                    postMenuDataWithRetry("wlan_basic_adconf_t.lua", fields5g)
                 }
-                postMenuData("wlan_basic_adconf_t.lua", fields)
                 Unit
             }
         }
@@ -101,16 +134,12 @@ class ZteH188aClient(
         runCatching {
             mutex.withLock {
                 ensureLoggedInLocked()
-                val token = fetchSessionToken("lan_dhcp_t.lua")
                 val fields = linkedMapOf(
                     "IF_ACTION" to "Apply",
                     "DNSServer1" to primary.trim(),
                     "DNSServer2" to secondary.trim(),
                 )
-                if (token != null) {
-                    fields["_sessionTmpToken"] = token
-                }
-                postMenuData("lan_dhcp_t.lua", fields)
+                postMenuDataWithRetry("lan_dhcp_t.lua", fields)
                 Unit
             }
         }
@@ -120,16 +149,12 @@ class ZteH188aClient(
         runCatching {
             mutex.withLock {
                 ensureLoggedInLocked()
-                val token = fetchSessionToken("wlan_mac_filter_t.lua")
                 val fields = linkedMapOf(
                     "IF_ACTION" to if (blocked) "Apply" else "Delete",
                     "MACAddress" to macAddress.trim(),
                     "Enable" to if (blocked) "1" else "0",
                 )
-                if (token != null) {
-                    fields["_sessionTmpToken"] = token
-                }
-                postMenuData("wlan_mac_filter_t.lua", fields)
+                postMenuDataWithRetry("wlan_mac_filter_t.lua", fields)
                 Unit
             }
         }
@@ -139,12 +164,8 @@ class ZteH188aClient(
         runCatching {
             mutex.withLock {
                 ensureLoggedInLocked()
-                val token = fetchSessionToken("mgr_dev_reboot_t.lua")
                 val fields = linkedMapOf("IF_ACTION" to "Reboot")
-                if (token != null) {
-                    fields["_sessionTmpToken"] = token
-                }
-                postMenuData("mgr_dev_reboot_t.lua", fields)
+                postMenuDataWithRetry("mgr_dev_reboot_t.lua", fields)
                 isLoggedIn = false
                 cookies.clear()
             }
@@ -158,8 +179,8 @@ class ZteH188aClient(
         }
 
         val entryBody = httpGet("/?_type=loginData&_tag=login_entry")
-            .ifBlank { httpGet("/") }
         val loginToken = ZteH188aParser.extractToken(entryBody)
+            ?: ZteH188aParser.extractToken(httpGet("/"))
 
         val hashedPassword = if (loginToken != null) {
             ZteH188aParser.sha256Hex(password + loginToken)
@@ -177,19 +198,23 @@ class ZteH188aClient(
         }
 
         val loginResp = httpPost("/?_type=loginData&_tag=login_entry", loginParams)
-        if (loginResp.contains("login_error", ignoreCase = true) ||
-            loginResp.contains("ErrLogin", ignoreCase = true)
-        ) {
-            isLoggedIn = false
-            throw IOException("بيانات تسجيل الدخول للراوتر غير صحيحة.")
+        when (val result = ZteH188aParser.parseLoginResult(loginResp)) {
+            ZteH188aParser.LoginResult.Success -> {
+                isLoggedIn = true
+            }
+            ZteH188aParser.LoginResult.InvalidCredentials -> {
+                isLoggedIn = false
+                throw IOException("بيانات تسجيل الدخول للراوتر غير صحيحة.")
+            }
+            ZteH188aParser.LoginResult.Locked -> {
+                isLoggedIn = false
+                throw IOException("الراوتر مقفل مؤقتًا بسبب محاولات دخول متكررة. انتظر قليلًا.")
+            }
+            is ZteH188aParser.LoginResult.Error -> {
+                isLoggedIn = false
+                throw IOException("تعذر تسجيل الدخول: ${result.message}")
+            }
         }
-        if (loginResp.contains("lock", ignoreCase = true) &&
-            loginResp.contains("login_need_refresh", ignoreCase = true)
-        ) {
-            isLoggedIn = false
-            throw IOException("الراوتر مقفل مؤقتًا بسبب محاولات دخول متكررة. انتظر قليلًا.")
-        }
-        isLoggedIn = true
     }
 
     private fun fetchMenuData(tag: String): String {
@@ -208,8 +233,28 @@ class ZteH188aClient(
         return ZteH188aParser.extractToken(pageBody)
     }
 
-    private fun postMenuData(tag: String, fields: Map<String, String>): String {
-        return httpPost("/?_type=menuData&_tag=$tag", fields)
+    private fun postMenuDataWithRetry(tag: String, fields: MutableMap<String, String>): String {
+        fetchSessionToken(tag)?.let { fields["_sessionTmpToken"] = it }
+        val response = httpPost("/?_type=menuData&_tag=$tag", fields)
+        return when (val result = ZteH188aParser.parseActionResult(response)) {
+            ZteH188aParser.ActionResult.Success -> response
+            ZteH188aParser.ActionResult.SessionExpired -> {
+                isLoggedIn = false
+                cookies.clear()
+                ensureLoggedInLocked()
+                fetchSessionToken(tag)?.let { fields["_sessionTmpToken"] = it }
+                val retryResp = httpPost("/?_type=menuData&_tag=$tag", fields)
+                when (val retryResult = ZteH188aParser.parseActionResult(retryResp)) {
+                    ZteH188aParser.ActionResult.Success -> retryResp
+                    ZteH188aParser.ActionResult.SessionExpired ->
+                        throw IOException("انتهت جلسة الراوتر. حاول مرة أخرى.")
+                    is ZteH188aParser.ActionResult.Error ->
+                        throw IOException("رفض الراوتر التعديل: ${retryResult.message}")
+                }
+            }
+            is ZteH188aParser.ActionResult.Error ->
+                throw IOException("رفض الراوتر التعديل: ${result.message}")
+        }
     }
 
     private fun httpGet(path: String): String {
