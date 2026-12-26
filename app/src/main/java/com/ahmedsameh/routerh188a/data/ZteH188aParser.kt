@@ -253,6 +253,7 @@ object ZteH188aParser {
         val enabled5g = secondary?.get("Enable") == "1"
         val rawChannel5g = secondary?.get("Channel")?.trim()
         val channel5g = if (rawChannel5g.isNullOrEmpty() || rawChannel5g == "0") "Auto" else rawChannel5g
+        val hidden5g = (secondary?.get("ESSIDHideEnable") ?: secondary?.get("Hidden") ?: "0") == "1"
         val band = if (secondary != null) "2.4 GHz + 5 GHz" else "2.4 GHz"
 
         return WifiSettings(
@@ -267,6 +268,7 @@ object ZteH188aParser {
             ssid5g = ssid5g,
             enabled5g = enabled5g,
             channel5g = channel5g,
+            hidden5g = hidden5g,
             viewName24g = primary["ViewName"],
             viewName5g = secondary?.get("ViewName"),
         )
@@ -276,17 +278,24 @@ object ZteH188aParser {
         return parseXmlInstances(xml).mapNotNull { inst ->
             val enabled = inst["Enable"]
             if (enabled == "0") return@mapNotNull null
-            (inst["MACAddress"] ?: inst["MacAddr"])?.trim()?.uppercase(Locale.US)?.takeIf { it.isNotEmpty() }
+            (inst["MACAddress"] ?: inst["MacAddr"])?.trim()?.let { raw ->
+                if (raw.isEmpty()) null else NetworkValidators.normalizeMac(raw)
+            }
         }.toSet()
     }
 
-    fun findMacFilterViewName(xml: String, macAddress: String): String? {
+    fun findMacFilterViewName(xml: String, macAddress: String): String? =
+        findAllMacFilterViewNames(xml, macAddress).firstOrNull()
+
+    fun findAllMacFilterViewNames(xml: String, macAddress: String): List<String> {
         val target = NetworkValidators.normalizeMac(macAddress)
-        return parseXmlInstances(xml).firstOrNull { inst ->
-            val mac = (inst["MACAddress"] ?: inst["MacAddr"])?.trim() ?: return@firstOrNull false
-            NetworkValidators.normalizeMac(mac) == target
-        }?.let { inst ->
-            inst["ViewName"] ?: inst["_InstID"]
+        return parseXmlInstances(xml).mapNotNull { inst ->
+            val mac = (inst["MACAddress"] ?: inst["MacAddr"])?.trim() ?: return@mapNotNull null
+            if (NetworkValidators.normalizeMac(mac) == target) {
+                inst["ViewName"] ?: inst["_InstID"]
+            } else {
+                null
+            }
         }
     }
 
@@ -294,27 +303,28 @@ object ZteH188aParser {
         xml: String,
         blockedMacs: Set<String> = emptySet(),
     ): List<ConnectedDevice> {
-        val normalizedBlocked = blockedMacs.map { it.uppercase(Locale.US) }.toSet()
+        val normalizedBlocked = blockedMacs.map { NetworkValidators.normalizeMac(it) }.toSet()
         val seenMacs = mutableSetOf<String>()
 
         val devices = parseXmlInstances(xml).mapNotNull { inst ->
-            val mac = (inst["MACAddress"] ?: inst["MacAddr"])?.trim() ?: return@mapNotNull null
-            val macUpper = mac.uppercase(Locale.US)
+            val rawMac = (inst["MACAddress"] ?: inst["MacAddr"])?.trim() ?: return@mapNotNull null
+            if (rawMac.isEmpty()) return@mapNotNull null
+            val macUpper = NetworkValidators.normalizeMac(rawMac)
             val isBlocked = normalizedBlocked.contains(macUpper) || inst["Blocked"] == "1"
             val isOnline = inst["Active"] != "0"
             if (!isOnline && !isBlocked) return@mapNotNull null
+            if (!seenMacs.add(macUpper)) return@mapNotNull null
 
-            seenMacs.add(macUpper)
             val ip = inst["IPAddress"] ?: inst["IpAddr"] ?: "--"
             val name = inst["HostName"]?.takeIf { it.isNotBlank() && it != "*" }
-                ?: "Device (${mac.takeLast(5)})"
+                ?: "Device (${macUpper.takeLast(5)})"
             val type = inst["InterfaceType"] ?: inst["LinkType"] ?: "Wi-Fi"
             ConnectedDevice(
                 name = name,
-                macMasked = maskMac(mac),
+                macMasked = maskMac(macUpper),
                 ipMasked = ip,
                 connectionType = type,
-                macAddress = mac,
+                macAddress = macUpper,
                 ipAddress = ip,
                 isBlocked = isBlocked,
                 isOnline = isOnline,
@@ -323,7 +333,7 @@ object ZteH188aParser {
 
         // Ensure blocked MACs from MAC filter remain visible so user can unblock them
         for (macUpper in normalizedBlocked) {
-            if (!seenMacs.contains(macUpper)) {
+            if (seenMacs.add(macUpper)) {
                 devices.add(
                     ConnectedDevice(
                         name = "جهاز محظور (${macUpper.takeLast(5)})",

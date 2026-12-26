@@ -260,4 +260,62 @@ class ZteH188aParserTest {
         assertTrue(report.score < 50)
         assertTrue(report.notes.any { it.contains("CRC") })
     }
+
+    @Test
+    fun parseConnectedDevices_deduplicatesSameMacAcrossInstances() {
+        val xml = """
+            <OBJ_ACCESSDEV_ID>
+                <Instance>
+                    <ParaName>HostName</ParaName><ParaValue>Galaxy-A15</ParaValue>
+                    <ParaName>MACAddress</ParaName><ParaValue>aa-bb-cc-dd-ee-01</ParaValue>
+                    <ParaName>IPAddress</ParaName><ParaValue>192.168.1.10</ParaValue>
+                    <ParaName>Active</ParaName><ParaValue>1</ParaValue>
+                </Instance>
+                <Instance>
+                    <ParaName>HostName</ParaName><ParaValue>Galaxy-A15</ParaValue>
+                    <ParaName>MACAddress</ParaName><ParaValue>AA:BB:CC:DD:EE:01</ParaValue>
+                    <ParaName>IPAddress</ParaName><ParaValue>192.168.1.10</ParaValue>
+                    <ParaName>Active</ParaName><ParaValue>1</ParaValue>
+                </Instance>
+            </OBJ_ACCESSDEV_ID>
+        """.trimIndent()
+        val devices = ZteH188aParser.parseConnectedDevices(xml)
+        assertEquals(1, devices.size)
+        assertEquals("AA:BB:CC:DD:EE:01", devices[0].macAddress)
+    }
+
+    @Test
+    fun parseWifiSettings_extractsHidden5gAndFindAllMacFilterViewNames() {
+        val wifiXml = """
+            <OBJ_WLANAP_ID>
+                <Instance>
+                    <ParaName>ViewName</ParaName><ParaValue>IGD.LD1.WLAN1</ParaValue>
+                    <ParaName>ESSID</ParaName><ParaValue>Net24</ParaValue>
+                </Instance>
+                <Instance>
+                    <ParaName>ViewName</ParaName><ParaValue>IGD.LD1.WLAN5</ParaValue>
+                    <ParaName>ESSID</ParaName><ParaValue>Net5G</ParaValue>
+                    <ParaName>Enable</ParaName><ParaValue>1</ParaValue>
+                    <ParaName>ESSIDHideEnable</ParaName><ParaValue>1</ParaValue>
+                </Instance>
+            </OBJ_WLANAP_ID>
+        """.trimIndent()
+        val wifi = ZteH188aParser.parseWifiSettings(wifiXml)
+        assertTrue(wifi.hidden5g)
+
+        val macXml = """
+            <OBJ_MACFILTER_ID>
+                <Instance>
+                    <ParaName>ViewName</ParaName><ParaValue>IGD.LD1.WLAN1.MACFilter1</ParaValue>
+                    <ParaName>MACAddress</ParaName><ParaValue>11:22:33:44:55:66</ParaValue>
+                </Instance>
+                <Instance>
+                    <ParaName>ViewName</ParaName><ParaValue>IGD.LD1.WLAN5.MACFilter1</ParaValue>
+                    <ParaName>MACAddress</ParaName><ParaValue>11-22-33-44-55-66</ParaValue>
+                </Instance>
+            </OBJ_MACFILTER_ID>
+        """.trimIndent()
+        val views = ZteH188aParser.findAllMacFilterViewNames(macXml, "11:22:33:44:55:66")
+        assertEquals(listOf("IGD.LD1.WLAN1.MACFilter1", "IGD.LD1.WLAN5.MACFilter1"), views)
+    }
 }

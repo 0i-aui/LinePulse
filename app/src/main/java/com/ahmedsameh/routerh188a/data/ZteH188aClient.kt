@@ -102,13 +102,11 @@ class ZteH188aClient(
                     "TxPower" to update.signalPercent.coerceIn(20, 100).toString(),
                     "ESSIDHideEnable" to if (update.hidden) "1" else "0",
                     "Channel" to if (update.channel.equals("Auto", ignoreCase = true)) "0" else update.channel,
+                    "RateLimit" to (update.speedLimitMbps ?: 0).toString(),
                 )
                 currentWifi.viewName24g?.let { fields24g["ViewName"] = it }
                 if (!update.password.isNullOrEmpty()) {
                     fields24g["KeyPassphrase"] = update.password
-                }
-                if (update.speedLimitMbps != null) {
-                    fields24g["RateLimit"] = update.speedLimitMbps.toString()
                 }
                 postMenuDataWithRetry("wlan_basic_adconf_t.lua", fields24g)
 
@@ -121,7 +119,9 @@ class ZteH188aClient(
                         "ESSID" to ssid5g,
                         "MaxUserNum" to update.maxDevices.coerceIn(1, 64).toString(),
                         "TxPower" to update.signalPercent.coerceIn(20, 100).toString(),
+                        "ESSIDHideEnable" to if (update.hidden5g) "1" else "0",
                         "Channel" to if (update.channel5g.equals("Auto", ignoreCase = true)) "0" else update.channel5g,
+                        "RateLimit" to (update.speedLimitMbps ?: 0).toString(),
                     )
                     if (!update.password5g.isNullOrEmpty()) {
                         fields5g["KeyPassphrase"] = update.password5g
@@ -163,19 +163,38 @@ class ZteH188aClient(
                 }
                 val normalizedMac = NetworkValidators.normalizeMac(macAddress)
                 ensureLoggedInLocked()
-                val fields = linkedMapOf(
-                    "IF_ACTION" to if (blocked) "Apply" else "Delete",
-                    "MACAddress" to normalizedMac,
-                    "Enable" to if (blocked) "1" else "0",
-                )
-                if (!blocked) {
-                    val macFilterXml = runCatching { fetchMenuData("wlan_mac_filter_t.lua") }.getOrDefault("")
-                    ZteH188aParser.findMacFilterViewName(macFilterXml, normalizedMac)?.let { viewName ->
+                val macFilterXml = runCatching { fetchMenuData("wlan_mac_filter_t.lua") }.getOrDefault("")
+                val existingViews = ZteH188aParser.findAllMacFilterViewNames(macFilterXml, normalizedMac)
+                if (blocked) {
+                    val fields = linkedMapOf(
+                        "IF_ACTION" to "Apply",
+                        "MACAddress" to normalizedMac,
+                        "Enable" to "1",
+                    )
+                    existingViews.firstOrNull()?.let { viewName ->
                         fields["ViewName"] = viewName
                         fields["_InstID"] = viewName
                     }
+                    postMenuDataWithRetry("wlan_mac_filter_t.lua", fields)
+                } else if (existingViews.isNotEmpty()) {
+                    for (viewName in existingViews) {
+                        val fields = linkedMapOf(
+                            "IF_ACTION" to "Delete",
+                            "MACAddress" to normalizedMac,
+                            "Enable" to "0",
+                            "ViewName" to viewName,
+                            "_InstID" to viewName,
+                        )
+                        postMenuDataWithRetry("wlan_mac_filter_t.lua", fields)
+                    }
+                } else {
+                    val fields = linkedMapOf(
+                        "IF_ACTION" to "Delete",
+                        "MACAddress" to normalizedMac,
+                        "Enable" to "0",
+                    )
+                    postMenuDataWithRetry("wlan_mac_filter_t.lua", fields)
                 }
-                postMenuDataWithRetry("wlan_mac_filter_t.lua", fields)
                 Unit
             }
         }
