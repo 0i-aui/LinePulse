@@ -659,6 +659,7 @@ fun RouterDashboard(
 @Composable
 private fun OverviewTab(
     snapshot: RouterSnapshot?,
+    listState: LazyListState,
     isLoading: Boolean,
     loadError: String?,
     hideSensitiveInfo: Boolean,
@@ -671,6 +672,7 @@ private fun OverviewTab(
 ) {
     val clipboard = LocalClipboardManager.current
     LazyColumn(
+        state = listState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -804,7 +806,7 @@ private fun OverviewTab(
         }
 
         val data = snapshot ?: return@LazyColumn
-        val health = remember(data.dsl) { data.dsl.evaluateHealth() }
+        val health = data.dsl.evaluateHealth()
 
         item {
             SectionCard(title = "حالة الراوتر") {

@@ -173,7 +173,10 @@ object ZteH188aParser {
             ?: params["UpTime"]?.toLongOrNull()
         val uptime = uptimeSec?.let(::formatUptime) ?: "--"
         val serial = params["SerialNumber"]?.let(::maskSerial) ?: "--"
-        val rawWanIp = params["ExternalIPAddress"]?.takeIf { it.isNotBlank() } ?: "--"
+        val rawWanIp = (params["ExternalIPAddress"] ?: params["WANIPAddress"])
+            ?.trim()
+            ?.takeIf { it.isNotBlank() && it != "0.0.0.0" && it != "--" }
+            ?: "--"
         val wanIpMasked = if (rawWanIp == "--") "--" else maskIp(rawWanIp)
 
         return RouterStatus(
@@ -405,12 +408,9 @@ object ZteH188aParser {
     }
 
     fun maskIp(ip: String): String {
+        if (!NetworkValidators.isValidIpv4(ip)) return ip
         val parts = ip.split(".")
-        return if (parts.size == 4) {
-            "${parts[0]}.•••.•••.${parts[3]}"
-        } else {
-            ip
-        }
+        return "${parts[0]}.•••.•••.${parts[3]}"
     }
 
     private fun scaleTenthDb(raw: String?): Double {

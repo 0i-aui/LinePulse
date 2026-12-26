@@ -84,11 +84,14 @@ class ZteH188aClient(
                 if (cleanSsid.isEmpty()) {
                     throw IllegalArgumentException("اسم الشبكة (SSID) لا يمكن أن يكون فارغًا.")
                 }
-                if (!update.password.isNullOrEmpty() && update.password.length < 8) {
-                    throw IllegalArgumentException("كلمة سر الواي فاي يجب أن تكون 8 أحرف على الأقل.")
+                if (cleanSsid.length > MAX_SSID_LENGTH) {
+                    throw IllegalArgumentException("اسم الشبكة (SSID) يجب ألا يزيد عن $MAX_SSID_LENGTH حرفًا.")
                 }
-                if (!update.password5g.isNullOrEmpty() && update.password5g.length < 8) {
-                    throw IllegalArgumentException("كلمة سر شبكة 5G يجب أن تكون 8 أحرف على الأقل.")
+                if (!update.password.isNullOrEmpty() && update.password.length !in MIN_WIFI_PASSWORD..MAX_WIFI_PASSWORD) {
+                    throw IllegalArgumentException("كلمة سر الواي فاي يجب أن تكون من 8 إلى 63 حرفًا.")
+                }
+                if (!update.password5g.isNullOrEmpty() && update.password5g.length !in MIN_WIFI_PASSWORD..MAX_WIFI_PASSWORD) {
+                    throw IllegalArgumentException("كلمة سر شبكة 5G يجب أن تكون من 8 إلى 63 حرفًا.")
                 }
 
                 val currentWifiXml = runCatching { fetchMenuData("wlan_basic_adconf_t.lua") }.getOrDefault("")
@@ -111,10 +114,18 @@ class ZteH188aClient(
                 postMenuDataWithRetry("wlan_basic_adconf_t.lua", fields24g)
 
                 val ssid5g = update.ssid5g?.trim()
-                if (!ssid5g.isNullOrEmpty() && currentWifi.viewName5g != null) {
+                if (!ssid5g.isNullOrEmpty() && currentWifi.viewName5g == null) {
+                    throw IllegalArgumentException("لم يتم العثور على شبكة 5 GHz على هذا الراوتر، لم يتم حفظ إعدادات 5 GHz.")
+                }
+                if (!ssid5g.isNullOrEmpty() && ssid5g.length > MAX_SSID_LENGTH) {
+                    throw IllegalArgumentException("اسم شبكة 5 GHz يجب ألا يزيد عن $MAX_SSID_LENGTH حرفًا.")
+                }
+                if (!ssid5g.isNullOrEmpty()) {
+                    val viewName5g = currentWifi.viewName5g
+                        ?: throw IllegalArgumentException("لم يتم العثور على شبكة 5 GHz على هذا الراوتر.")
                     val fields5g = linkedMapOf(
                         "IF_ACTION" to "Apply",
-                        "ViewName" to currentWifi.viewName5g,
+                        "ViewName" to viewName5g,
                         "Enable" to if (update.enabled5g) "1" else "0",
                         "ESSID" to ssid5g,
                         "MaxUserNum" to update.maxDevices.coerceIn(1, 64).toString(),
@@ -361,25 +372,61 @@ class ZteH188aClient(
     private fun execute(conn: HttpURLConnection): String {
         return try {
             val code = conn.responseCode
-            conn.headerFields["Set-Cookie"]?.forEach { rawCookie ->
-                val pair = rawCookie.substringBefore(";").split("=", limit = 2)
-                if (pair.size == 2) {
-                    cookies[pair[0].trim()] = pair[1].trim()
-                }
-            }
+            captureCookies(conn)
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            val body = stream?.bufferedReader(Charsets.UTF_8)?.use { reader ->
+                val buffer = CharArray(8_192)
+                val out = StringBuilder()
+                while (out.length < MAX_BODY_CHARS) {
+                    val read = reader.read(buffer)
+                    if (read <= 0) break
+                    out.append(buffer, 0, read)
+                }
+                out.toString()
+            }.orEmpty()
             if (code >= 400) {
                 throw IOException("استجابة غير متوقعة من الراوتر (HTTP $code)")
             }
             body
+        } catch (e: java.net.UnknownServiceException) {
+            throw IOException(
+                "التطبيق غير مسموح له بالاتصال غير المشفر بهذا العنوان. استخدم 192.168.1.1 أو عنوانًا من إعدادات الأمان.",
+                e,
+            )
+        } catch (e: java.net.ConnectException) {
+            throw IOException("تعذر الوصول إلى الراوتر. تأكد أن الهاتف متصل بواي فاي الراوتر وأن العنوان صحيح.", e)
+        } catch (e: java.net.SocketTimeoutException) {
+            throw IOException("انتهت مهلة الاتصال بالراوتر. حاول مرة أخرى.", e)
         } finally {
             conn.disconnect()
+        }
+    }
+
+    /**
+     * Stores session cookies. Header names are matched case-insensitively
+     * because Android's HttpURLConnection reports them in lowercase, so a
+     * direct "Set-Cookie" lookup silently misses every cookie.
+     */
+    private fun captureCookies(conn: HttpURLConnection) {
+        val fields = runCatching { conn.headerFields }.getOrNull() ?: return
+        for ((name, values) in fields) {
+            if (!name.equals("Set-Cookie", ignoreCase = true)) continue
+            values?.forEach { rawCookie ->
+                val pair = rawCookie.substringBefore(";").split("=", limit = 2)
+                if (pair.size == 2) {
+                    val key = pair[0].trim()
+                    if (key.isNotEmpty()) cookies[key] = pair[1].trim()
+                }
+            }
         }
     }
 
     companion object {
         private const val CONNECT_TIMEOUT_MS = 5_000
         private const val READ_TIMEOUT_MS = 8_000
+        private const val MAX_BODY_CHARS = 4 * 1024 * 1024
+        private const val MAX_SSID_LENGTH = 32
+        private const val MIN_WIFI_PASSWORD = 8
+        private const val MAX_WIFI_PASSWORD = 63
     }
 }

@@ -96,11 +96,21 @@ class MockRouterClient : RouterClient {
         if (cleanSsid.isEmpty()) {
             return@withLock Result.failure(IllegalArgumentException("اسم الشبكة (SSID) لا يمكن أن يكون فارغًا."))
         }
-        if (update.password != null && update.password.isNotEmpty() && update.password.length < 8) {
-            return@withLock Result.failure(IllegalArgumentException("كلمة سر الواي فاي يجب أن تكون 8 أحرف على الأقل."))
+        if (cleanSsid.length > MAX_SSID_LENGTH) {
+            return@withLock Result.failure(IllegalArgumentException("اسم الشبكة (SSID) يجب ألا يزيد عن $MAX_SSID_LENGTH حرفًا."))
         }
-        if (update.password5g != null && update.password5g.isNotEmpty() && update.password5g.length < 8) {
-            return@withLock Result.failure(IllegalArgumentException("كلمة سر شبكة 5G يجب أن تكون 8 أحرف على الأقل."))
+        if (update.password != null && update.password.isNotEmpty() &&
+            update.password.length !in MIN_WIFI_PASSWORD..MAX_WIFI_PASSWORD
+        ) {
+            return@withLock Result.failure(IllegalArgumentException("كلمة سر الواي فاي يجب أن تكون من 8 إلى 63 حرفًا."))
+        }
+        if (update.password5g != null && update.password5g.isNotEmpty() &&
+            update.password5g.length !in MIN_WIFI_PASSWORD..MAX_WIFI_PASSWORD
+        ) {
+            return@withLock Result.failure(IllegalArgumentException("كلمة سر شبكة 5G يجب أن تكون من 8 إلى 63 حرفًا."))
+        }
+        if (update.ssid5g != null && update.ssid5g.trim().length > MAX_SSID_LENGTH) {
+            return@withLock Result.failure(IllegalArgumentException("اسم شبكة 5 GHz يجب ألا يزيد عن $MAX_SSID_LENGTH حرفًا."))
         }
         val cleanSsid5g = update.ssid5g?.trim()?.takeIf { it.isNotEmpty() } ?: state.wifi.ssid5g
         state = state.copy(
@@ -184,4 +194,10 @@ class MockRouterClient : RouterClient {
     }
 
     override suspend fun reboot(): Result<Unit> = Result.success(Unit)
+
+    private companion object {
+        const val MAX_SSID_LENGTH = 32
+        const val MIN_WIFI_PASSWORD = 8
+        const val MAX_WIFI_PASSWORD = 63
+    }
 }

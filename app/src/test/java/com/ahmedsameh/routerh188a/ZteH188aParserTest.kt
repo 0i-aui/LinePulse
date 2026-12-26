@@ -234,6 +234,22 @@ class ZteH188aParserTest {
     }
 
     @Test
+    fun parseStatus_treatsMissingWanIpAsDash() {
+        val down = """
+            <ParaName>ExternalIPAddress</ParaName><ParaValue>0.0.0.0</ParaValue>
+        """.trimIndent()
+        val status = ZteH188aParser.parseStatus(down, "192.168.1.1")
+        assertEquals("--", status.wanIp)
+        assertEquals("--", status.wanIpMasked)
+    }
+
+    @Test
+    fun maskIp_leavesInvalidValuesUntouched() {
+        assertEquals("197.•••.•••.42", ZteH188aParser.maskIp("197.102.44.42"))
+        assertEquals("--", ZteH188aParser.maskIp("--"))
+    }
+
+    @Test
     fun parseUsageRxTxMb_splitsDownloadAndUpload() {
         val xml = """
             <ParaName>BytesReceived</ParaName><ParaValue>1048576000</ParaValue>

@@ -31,7 +31,14 @@ class MainActivity : ComponentActivity() {
                 NetworkDiagnostics.observeIsOnLocalNetwork(applicationContext)
             }.collectAsState(initial = true)
 
-            val client: RouterClient = remember(settings, clientVersion) {
+            // Theme changes must not rebuild the client (that would drop the
+            // router session and reload every tab).
+            val client: RouterClient = remember(
+                settings.useDemoMode,
+                settings.gatewayIp,
+                settings.username,
+                clientVersion,
+            ) {
                 if (settings.useDemoMode) {
                     MockRouterClient()
                 } else {

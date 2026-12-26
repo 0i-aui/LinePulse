@@ -4,7 +4,7 @@
 **Vodafone ZTE ZXHN H188A** بفيرموير **H188A V2.1.1P9N3_VDF**، مصمم كبديل
 خفيف وسريع لتطبيقات مثل Router Chef وموجه لهذا الموديل تحديدًا.
 
-## المميزات (v0.5.0)
+## المميزات (v0.6.0)
 
 واجهة Material 3 عربية بأربعة تبويبات رئيسية مع السحب للتحديث (Pull-to-Refresh)، دعم Edge-to-Edge ولوحة المفاتيح، واختيار المظهر (تلقائي / فاتح / داكن):
 
@@ -15,6 +15,15 @@
 
 خارج النطاق الآن (مرحلة تانية، وبتأكيد صريح قبل أي تنفيذ):
 ضبط المصنع (factory reset) وإعداد ISP.
+
+## الجديد في 0.6.0
+
+- **إصلاح جلسة الراوتر**: التطبيق كان يبحث عن كوكيز الجلسة (`Set-Cookie`) بحروف كبيرة، وأندرويد يرجعها بحروف صغيرة، فيضيع فتح الجلسة وتتكرر محاولات الدخول. الآن تُقرأ الكوكيز بدون حساسية لحالة الأحرف.
+- **رسائل خطأ أوضح**: شرح عربي مفهوم عند حجب الاتصال غير المشفر، أو عدم الوصول للراوتر، أو انتهاء المهلة.
+- **تحقق أدق من الإدخال**: حد أقصى 32 حرفًا لاسم الشبكة (2.4 و5 GHz)، وكلمة سر من 8 إلى 63 حرفًا.
+- **حماية إعدادات 5 GHz**: إذا لم يجد التطبيق شبكة 5 GHz على الراوتر يظهر تنبيه بدل حفظ صامت بدون أثر.
+- **WAN IP أنظف**: العنوان `0.0.0.0` يُعرض كـ `--` بدل عنوان وهمي.
+- **أداء**: تغيير المظهر لم يعد يعيد إنشاء عميل الراوتر (لا يعيد تحميل التبويبات ولا يفقد الجلسة)، وحد أقصى لحجم استجابة الراوتر لمنع استهلاك الذاكرة.
 
 ## البنية
 
@@ -44,6 +53,7 @@ app/src/main/java/com/ahmedsameh/routerh188a/
 يتطلب JDK 17 وAndroid SDK (منصة 35):
 
 ```bash
+# Both checks in one run
 ./gradlew testDebugUnitTest
 ./gradlew assembleDebug
 # APK: app/build/outputs/apk/debug/app-debug.apk
@@ -55,8 +65,8 @@ Android app (Kotlin, Jetpack Compose, Material 3) tailored for the
 Vodafone **ZTE ZXHN H188A** router on firmware **H188A V2.1.1P9N3_VDF**,
 built as a focused alternative to Router Chef.
 
-Version `0.2.0` adds a 4-tab Material 3 UI (Overview, Wi-Fi, Devices & DNS,
-Settings), a local LAN HTTP client (`ZteH188aClient` + `ZteH188aParser`),
-on-device Android Keystore AES-256-GCM credential encryption
-(`SecureCredentialsStore`), one-tap DNS presets, and an interactive Demo mode.
+Version `0.6.0` fixes router session cookies (case-insensitive `Set-Cookie`
+parsing, which Android returns in lowercase), adds clearer Arabic error
+messages, stricter SSID/ Wi-Fi password limits, a guard for missing 5 GHz
+settings, cleaner WAN IP handling, and a smaller client-side memory footprint.
 No router credentials are stored in this repository.

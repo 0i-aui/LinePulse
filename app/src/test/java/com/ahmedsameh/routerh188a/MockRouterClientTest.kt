@@ -51,6 +51,16 @@ class MockRouterClientTest {
     }
 
     @Test
+    fun updateWifi_rejectsLongSsidAndLongPassword() = runTest {
+        val client = MockRouterClient()
+        val longSsid = "a".repeat(33)
+        assertTrue(client.updateWifi(WifiUpdate(longSsid, null, 10, null, true)).isFailure)
+        val longPassword = "p".repeat(64)
+        assertTrue(client.updateWifi(WifiUpdate("ValidSSID", longPassword, 10, null, true)).isFailure)
+        assertTrue(client.updateWifi(WifiUpdate("ValidSSID", "a".repeat(63), 10, null, true)).isSuccess)
+    }
+
+    @Test
     fun updateDns_validatesIpv4AndUpdatesSnapshot() = runTest {
         val client = MockRouterClient()
         assertTrue(client.updateDns("not-an-ip", "").isFailure)
