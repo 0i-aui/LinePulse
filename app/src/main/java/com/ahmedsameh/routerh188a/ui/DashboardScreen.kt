@@ -659,6 +659,7 @@ fun RouterDashboard(
 @Composable
 private fun OverviewTab(
     snapshot: RouterSnapshot?,
+    listState: LazyListState,
     isLoading: Boolean,
     loadError: String?,
     hideSensitiveInfo: Boolean,
@@ -670,7 +671,9 @@ private fun OverviewTab(
     onRebootClick: () -> Unit,
 ) {
     val clipboard = LocalClipboardManager.current
+    val health = snapshot?.let { data -> remember(data.dsl) { data.dsl.evaluateHealth() } }
     LazyColumn(
+        state = listState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -804,7 +807,7 @@ private fun OverviewTab(
         }
 
         val data = snapshot ?: return@LazyColumn
-        val health = remember(data.dsl) { data.dsl.evaluateHealth() }
+        val healthReport = health ?: return@LazyColumn
 
         item {
             SectionCard(title = "حالة الراوتر") {
@@ -867,7 +870,7 @@ private fun OverviewTab(
                 Spacer(Modifier.height(10.dp))
                 LabelValue("حالة الخط", data.dsl.lineStatus, ltrValue = true)
                 LabelValue("التعديل (Modulation)", data.dsl.modulation, ltrValue = true)
-                LabelValue("هامش الضوضاء (SNR تنزيل)", "${data.dsl.noiseMarginDb} dB (${health.snrLabel})", ltrValue = true)
+                LabelValue("هامش الضوضاء (SNR تنزيل)", "${data.dsl.noiseMarginDb} dB (${healthReport.snrLabel})", ltrValue = true)
                 if (data.dsl.upstreamNoiseMarginDb > 0.0) {
                     LabelValue("هامش الضوضاء (SNR رفع)", "${data.dsl.upstreamNoiseMarginDb} dB", ltrValue = true)
                 }
@@ -882,21 +885,21 @@ private fun OverviewTab(
         }
 
         item {
-            SectionCard(title = "تشخيص جودة الخط (${health.score}/100 • ${health.overallLabel})") {
+            SectionCard(title = "تشخيص جودة الخط (${healthReport.score}/100 • ${healthReport.overallLabel})") {
                 LinearProgressIndicator(
-                    progress = { health.score / 100f },
+                    progress = { healthReport.score / 100f },
                     modifier = Modifier.fillMaxWidth(),
                     color = when {
-                        health.score >= 85 -> MaterialTheme.colorScheme.tertiary
-                        health.score >= 60 -> MaterialTheme.colorScheme.primary
+                        healthReport.score >= 85 -> MaterialTheme.colorScheme.tertiary
+                        healthReport.score >= 60 -> MaterialTheme.colorScheme.primary
                         else -> MaterialTheme.colorScheme.error
                     },
                 )
                 Spacer(Modifier.height(10.dp))
-                LabelValue("تقييم SNR", health.snrLabel)
-                LabelValue("تقييم التوهين", health.attenuationLabel)
+                LabelValue("تقييم SNR", healthReport.snrLabel)
+                LabelValue("تقييم التوهين", healthReport.attenuationLabel)
                 Spacer(Modifier.height(6.dp))
-                health.notes.forEach { note ->
+                healthReport.notes.forEach { note ->
                     Text(
                         text = "• $note",
                         style = MaterialTheme.typography.bodySmall,
