@@ -53,7 +53,7 @@ class SecureCredentialsStore(context: Context) {
         newPassword: String?,
         useDemoMode: Boolean,
         themeMode: ThemeMode? = null,
-    ) {
+    ): Boolean {
         val editor = prefs.edit()
             .putString(KEY_GATEWAY_IP, gatewayIp.trim().ifEmpty { RouterConnectionSettings.DEFAULT_GATEWAY_IP })
             .putString(KEY_USERNAME, username.trim().ifEmpty { RouterConnectionSettings.DEFAULT_USERNAME })
@@ -63,18 +63,40 @@ class SecureCredentialsStore(context: Context) {
             editor.putString(KEY_THEME_MODE, themeMode.name)
         }
 
+        var passwordSavedOk = true
         if (newPassword != null) {
             if (newPassword.isEmpty()) {
                 editor.remove(KEY_PASSWORD_IV).remove(KEY_PASSWORD_ENC)
             } else {
-                val cipher = Cipher.getInstance(TRANSFORMATION)
-                cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
-                val encrypted = cipher.doFinal(newPassword.toByteArray(Charsets.UTF_8))
-                editor.putString(KEY_PASSWORD_IV, Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
-                editor.putString(KEY_PASSWORD_ENC, Base64.encodeToString(encrypted, Base64.NO_WRAP))
+                val encryptedPair = encryptPasswordSafely(newPassword)
+                if (encryptedPair != null) {
+                    editor.putString(KEY_PASSWORD_IV, encryptedPair.first)
+                    editor.putString(KEY_PASSWORD_ENC, encryptedPair.second)
+                } else {
+                    passwordSavedOk = false
+                }
             }
         }
         editor.apply()
+        return passwordSavedOk
+    }
+
+    private fun encryptPasswordSafely(plaintext: String): Pair<String, String>? {
+        val bytes = plaintext.toByteArray(Charsets.UTF_8)
+        return runCatching {
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
+            val encrypted = cipher.doFinal(bytes)
+            Base64.encodeToString(cipher.iv, Base64.NO_WRAP) to
+                Base64.encodeToString(encrypted, Base64.NO_WRAP)
+        }.recoverCatching {
+            recreateKey()
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
+            val encrypted = cipher.doFinal(bytes)
+            Base64.encodeToString(cipher.iv, Base64.NO_WRAP) to
+                Base64.encodeToString(encrypted, Base64.NO_WRAP)
+        }.getOrNull()
     }
 
     fun saveThemeMode(themeMode: ThemeMode) {
@@ -101,10 +123,19 @@ class SecureCredentialsStore(context: Context) {
 
     fun saveDeviceAlias(macAddress: String, alias: String) {
         val key = ALIAS_PREFIX + NetworkValidators.normalizeMac(macAddress)
-        val trimmed = alias.trim()
+        val trimmed = alias.trim().take(MAX_ALIAS_LENGTH)
         prefs.edit().apply {
             if (trimmed.isEmpty()) remove(key) else putString(key, trimmed)
         }.apply()
+    }
+
+    private fun recreateKey() {
+        runCatching {
+            val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+            if (keyStore.containsAlias(KEY_ALIAS)) {
+                keyStore.deleteEntry(KEY_ALIAS)
+            }
+        }
     }
 
     private fun getOrCreateKey(): SecretKey {
@@ -133,6 +164,7 @@ class SecureCredentialsStore(context: Context) {
         private const val KEY_DEMO_MODE = "demo_mode"
         private const val KEY_THEME_MODE = "theme_mode"
         private const val ALIAS_PREFIX = "alias_"
+        private const val MAX_ALIAS_LENGTH = 40
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
         private const val KEY_ALIAS = "router_h188a_cred_key"
         private const val TRANSFORMATION = "AES/GCM/NoPadding"

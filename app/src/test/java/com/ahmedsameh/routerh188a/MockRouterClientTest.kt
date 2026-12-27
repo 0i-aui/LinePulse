@@ -119,4 +119,21 @@ class MockRouterClientTest {
         val blocked = client.snapshot().devices.firstOrNull { it.macAddress == "12:34:56:78:9A:BC" }
         assertTrue(blocked != null && blocked.isBlocked)
     }
+
+    @Test
+    fun updateWifi_rejectsOversized5gSsid() = runTest {
+        val client = MockRouterClient()
+        val result = client.updateWifi(
+            WifiUpdate(
+                ssid = "Home24",
+                password = null,
+                maxDevices = 16,
+                speedLimitMbps = null,
+                enabled = true,
+                ssid5g = "x".repeat(33),
+                enabled5g = true,
+            ),
+        )
+        assertTrue(result.isFailure)
+    }
 }

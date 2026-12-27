@@ -351,4 +351,39 @@ class ZteH188aParserTest {
         val views = ZteH188aParser.findAllMacFilterViewNames(macXml, "11:22:33:44:55:66")
         assertEquals(listOf("IGD.LD1.WLAN1.MACFilter1", "IGD.LD1.WLAN5.MACFilter1"), views)
     }
+
+    @Test
+    fun decodeXmlEntities_doesNotDoubleUnescapeAmpLt() {
+        val xml = """
+            <Instance>
+                <ParaName>ESSID</ParaName><ParaValue>A&amp;lt;B&amp;amp;C</ParaValue>
+            </Instance>
+        """.trimIndent()
+        assertEquals("A&lt;B&amp;C", ZteH188aParser.parseXmlInstances(xml).single()["ESSID"])
+    }
+
+    @Test
+    fun escapeWifiQrField_escapesSpecialCharacters() {
+        assertEquals("""My\;Net\:1\,2\\3\"4""", ZteH188aParser.escapeWifiQrField("""My;Net:1,2\3"4"""))
+    }
+
+    @Test
+    fun parseDslInfo_clampsNegativeMetricsToZero() {
+        val xml = """
+            <ParaName>DownstreamNoiseMargin</ParaName><ParaValue>-12</ParaValue>
+            <ParaName>DownstreamAttenuation</ParaName><ParaValue>-5</ParaValue>
+        """.trimIndent()
+        val dsl = ZteH188aParser.parseDslInfo(xml)
+        assertEquals(0.0, dsl.noiseMarginDb, 0.001)
+        assertEquals(0.0, dsl.attenuationDb, 0.001)
+    }
+
+    @Test
+    fun parseUsageTodayMb_ignoresNegativeValuesAndAvoidsOverflow() {
+        val negXml = """
+            <ParaName>BytesReceived</ParaName><ParaValue>-9999999</ParaValue>
+            <ParaName>BytesSent</ParaName><ParaValue>10485760</ParaValue>
+        """.trimIndent()
+        assertEquals(10, ZteH188aParser.parseUsageTodayMb(negXml))
+    }
 }

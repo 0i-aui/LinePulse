@@ -1,9 +1,11 @@
 package com.ahmedsameh.routerh188a.data
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
@@ -70,22 +72,23 @@ class ZteH188aClient(
     }
 
     override suspend fun testConnection(): Result<RouterStatus> = withContext(Dispatchers.IO) {
-        runCatching {
+        safeResult {
             mutex.withLock {
                 isLoggedIn = false
                 cookies.clear()
                 ensureLoggedInLocked()
                 val devXml = fetchMenuData("status_dev_info_t.lua")
-                val wanXml = runCatching { fetchMenuData("status_wan_info_t.lua") }.getOrDefault("")
+                val wanXml = runCatching { fetchMenuData("status_wan_info_t.lua") }
+                    .rethrowCancellation()
+                    .getOrDefault("")
                 ZteH188aParser.parseStatus(devXml + "\n" + wanXml, gatewayIp)
             }
         }
     }
 
     override suspend fun updateWifi(update: WifiUpdate): Result<Unit> = withContext(Dispatchers.IO) {
-        runCatching {
+        safeResult {
             mutex.withLock {
-                ensureLoggedInLocked()
                 val cleanSsid = update.ssid.trim()
                 if (!NetworkValidators.isValidSsid(cleanSsid)) {
                     throw IllegalArgumentException("اسم الشبكة يجب أن يكون بين 1 و32 بايت UTF-8.")
@@ -93,11 +96,18 @@ class ZteH188aClient(
                 if (!update.password.isNullOrEmpty() && !NetworkValidators.isValidWifiPassword(update.password)) {
                     throw IllegalArgumentException("كلمة سر الواي فاي يجب أن تكون بين 8 و63 حرفًا.")
                 }
+                val cleanSsid5g = update.ssid5g?.trim()?.takeIf { it.isNotEmpty() }
+                if (cleanSsid5g != null && !NetworkValidators.isValidSsid(cleanSsid5g)) {
+                    throw IllegalArgumentException("اسم شبكة 5G يجب أن يكون بين 1 و32 بايت UTF-8.")
+                }
                 if (!update.password5g.isNullOrEmpty() && !NetworkValidators.isValidWifiPassword(update.password5g)) {
                     throw IllegalArgumentException("كلمة سر شبكة 5G يجب أن تكون بين 8 و63 حرفًا.")
                 }
+                ensureLoggedInLocked()
 
-                val currentWifiXml = runCatching { fetchMenuData("wlan_basic_adconf_t.lua") }.getOrDefault("")
+                val currentWifiXml = runCatching { fetchMenuData("wlan_basic_adconf_t.lua") }
+                    .rethrowCancellation()
+                    .getOrDefault("")
                 val currentWifi = ZteH188aParser.parseWifiSettings(currentWifiXml)
 
                 val fields24g = linkedMapOf(
@@ -116,13 +126,12 @@ class ZteH188aClient(
                 }
                 postMenuDataWithRetry("wlan_basic_adconf_t.lua", fields24g)
 
-                val ssid5g = update.ssid5g?.trim()
-                if (!ssid5g.isNullOrEmpty() && currentWifi.viewName5g != null) {
+                if (cleanSsid5g != null && currentWifi.viewName5g != null) {
                     val fields5g = linkedMapOf(
                         "IF_ACTION" to "Apply",
                         "ViewName" to currentWifi.viewName5g,
                         "Enable" to if (update.enabled5g) "1" else "0",
-                        "ESSID" to ssid5g,
+                        "ESSID" to cleanSsid5g,
                         "MaxUserNum" to update.maxDevices.coerceIn(1, 64).toString(),
                         "TxPower" to update.signalPercent.coerceIn(20, 100).toString(),
                         "ESSIDHideEnable" to if (update.hidden5g) "1" else "0",
@@ -140,7 +149,7 @@ class ZteH188aClient(
     }
 
     override suspend fun updateDns(primary: String, secondary: String): Result<Unit> = withContext(Dispatchers.IO) {
-        runCatching {
+        safeResult {
             mutex.withLock {
                 val p = primary.trim()
                 val s = secondary.trim()
@@ -148,7 +157,9 @@ class ZteH188aClient(
                     throw IllegalArgumentException("عنوان DNS غير صالح. استخدم صيغة IPv4 مثل 1.1.1.1")
                 }
                 ensureLoggedInLocked()
-                val currentDhcpXml = runCatching { fetchMenuData("lan_dhcp_t.lua") }.getOrDefault("")
+                val currentDhcpXml = runCatching { fetchMenuData("lan_dhcp_t.lua") }
+                    .rethrowCancellation()
+                    .getOrDefault("")
                 val fields = linkedMapOf(
                     "IF_ACTION" to "Apply",
                     "DNSServer1" to p,
@@ -162,14 +173,16 @@ class ZteH188aClient(
     }
 
     override suspend fun setDeviceBlocked(macAddress: String, blocked: Boolean): Result<Unit> = withContext(Dispatchers.IO) {
-        runCatching {
+        safeResult {
             mutex.withLock {
                 if (!NetworkValidators.isValidMac(macAddress)) {
                     throw IllegalArgumentException("صيغة MAC Address غير صالحة (مثال: AA:BB:CC:DD:EE:FF).")
                 }
                 val normalizedMac = NetworkValidators.normalizeMac(macAddress)
                 ensureLoggedInLocked()
-                val macFilterXml = runCatching { fetchMenuData("wlan_mac_filter_t.lua") }.getOrDefault("")
+                val macFilterXml = runCatching { fetchMenuData("wlan_mac_filter_t.lua") }
+                    .rethrowCancellation()
+                    .getOrDefault("")
                 val existingViews = ZteH188aParser.findAllMacFilterViewNames(macFilterXml, normalizedMac)
                 if (blocked) {
                     val fields = linkedMapOf(
@@ -207,15 +220,17 @@ class ZteH188aClient(
     }
 
     override suspend fun reconnectWan(): Result<Unit> = withContext(Dispatchers.IO) {
-        runCatching {
+        safeResult {
             mutex.withLock {
                 ensureLoggedInLocked()
-                val wanXml = runCatching { fetchMenuData("status_wan_info_t.lua") }.getOrDefault("")
+                val wanXml = runCatching { fetchMenuData("status_wan_info_t.lua") }
+                    .rethrowCancellation()
+                    .getOrDefault("")
                 val fields = linkedMapOf("IF_ACTION" to "Restart")
                 ZteH188aParser.parseWanViewName(wanXml)?.let { fields["ViewName"] = it }
                 val primaryTry = runCatching {
                     postMenuDataWithRetry("status_wan_info_t.lua", fields)
-                }
+                }.rethrowCancellation()
                 if (primaryTry.isFailure) {
                     val fallbackFields = linkedMapOf("IF_ACTION" to "Restart")
                     fields["ViewName"]?.let { fallbackFields["ViewName"] = it }
@@ -227,7 +242,7 @@ class ZteH188aClient(
     }
 
     override suspend fun reboot(): Result<Unit> = withContext(Dispatchers.IO) {
-        runCatching {
+        safeResult {
             mutex.withLock {
                 ensureLoggedInLocked()
                 val fields = linkedMapOf("IF_ACTION" to "Reboot")
@@ -288,6 +303,7 @@ class ZteH188aClient(
         val body = httpGet("/?_type=menuData&_tag=$tag&_=$ts")
         if (body.contains("login_entry", ignoreCase = true) && !body.contains("<ParaName>")) {
             isLoggedIn = false
+            cookies.clear()
             ensureLoggedInLocked()
             return httpGet("/?_type=menuData&_tag=$tag&_=${System.currentTimeMillis()}")
         }
@@ -372,11 +388,18 @@ class ZteH188aClient(
             conn.headerFields["Set-Cookie"]?.forEach { rawCookie ->
                 val pair = rawCookie.substringBefore(";").split("=", limit = 2)
                 if (pair.size == 2) {
-                    cookies[pair[0].trim()] = pair[1].trim()
+                    val name = pair[0].trim()
+                    val value = pair[1].trim()
+                    val expired = rawCookie.contains("Max-Age=0", ignoreCase = true) || value.isEmpty()
+                    if (expired) {
+                        cookies.remove(name)
+                    } else if (name.isNotEmpty()) {
+                        cookies[name] = value
+                    }
                 }
             }
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            val body = stream?.use { readBoundedUtf8(it, MAX_RESPONSE_BYTES) }.orEmpty()
             if (code >= 400) {
                 throw IOException("استجابة غير متوقعة من الراوتر (HTTP $code)")
             }
@@ -386,8 +409,39 @@ class ZteH188aClient(
         }
     }
 
+    private fun readBoundedUtf8(stream: java.io.InputStream, maxBytes: Int): String {
+        val buffer = ByteArray(8 * 1024)
+        val out = ByteArrayOutputStream()
+        var total = 0
+        while (true) {
+            val read = stream.read(buffer)
+            if (read == -1) break
+            total += read
+            if (total > maxBytes) {
+                throw IOException("حجم استجابة الراوتر أكبر من الحد المسموح.")
+            }
+            out.write(buffer, 0, read)
+        }
+        return out.toString(Charsets.UTF_8.name())
+    }
+
+    private inline fun <T> safeResult(block: () -> T): Result<T> = try {
+        Result.success(block())
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(e)
+    }
+
+    private fun <T> Result<T>.rethrowCancellation(): Result<T> {
+        val ex = exceptionOrNull()
+        if (ex is CancellationException) throw ex
+        return this
+    }
+
     companion object {
         private const val CONNECT_TIMEOUT_MS = 5_000
         private const val READ_TIMEOUT_MS = 8_000
+        private const val MAX_RESPONSE_BYTES = 2 * 1024 * 1024
     }
 }

@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.withContext
+import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.Socket
 
@@ -28,10 +29,14 @@ object NetworkDiagnostics {
     fun isOnLocalNetwork(context: Context): Boolean {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
             ?: return true
-        val active = cm.activeNetwork ?: return false
-        val caps = cm.getNetworkCapabilities(active) ?: return false
-        return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+        return try {
+            val active = cm.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(active) ?: return false
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+        } catch (_: SecurityException) {
+            true
+        }
     }
 
     fun observeIsOnLocalNetwork(context: Context): Flow<Boolean> = callbackFlow {
@@ -88,13 +93,19 @@ object NetworkDiagnostics {
     }
 
     private fun measureTcpConnectMs(host: String, port: Int, timeoutMs: Int): Int? {
-        return runCatching {
+        return try {
             val startNs = System.nanoTime()
             Socket().use { socket ->
                 socket.connect(InetSocketAddress(host, port), timeoutMs)
             }
             val elapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).toInt()
             elapsedMs.coerceAtLeast(1)
-        }.getOrNull()
+        } catch (_: IOException) {
+            null
+        } catch (_: SecurityException) {
+            null
+        } catch (_: IllegalArgumentException) {
+            null
+        }
     }
 }
