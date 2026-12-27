@@ -1,7 +1,15 @@
 package com.ahmedsameh.routerh188a.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -9,10 +17,13 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.Router
@@ -32,17 +43,17 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -51,6 +62,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -78,6 +93,7 @@ fun RouterDashboard(
     isOnLocalNetwork: Boolean,
 ) {
     val ext = LocalRouterColors.current
+    val haptics = LocalHapticFeedback.current
     val snackbarHostState = remember { SnackbarHostState() }
 
     val overviewListState = rememberLazyListState()
@@ -88,15 +104,32 @@ fun RouterDashboard(
     var showRebootDialog by remember { mutableStateOf(false) }
     var showReconnectDialog by remember { mutableStateOf(false) }
     var showManualBlockDialog by remember { mutableStateOf(false) }
+    var showQuotaDialog by remember { mutableStateOf(false) }
     var manualMacInput by remember { mutableStateOf("") }
     var deviceToBlock by remember { mutableStateOf<ConnectedDevice?>(null) }
     var deviceToRename by remember { mutableStateOf<ConnectedDevice?>(null) }
     var aliasInput by remember { mutableStateOf("") }
 
+    // Android 17 Predictive Back: return to Overview tab before exiting app
+    BackHandler(enabled = uiState.selectedTab != RouterTab.OVERVIEW) {
+        viewModel.selectTab(RouterTab.OVERVIEW)
+    }
+
     LaunchedEffect(viewModel) {
         viewModel.messages.collect { msg ->
             snackbarHostState.showSnackbar(msg)
         }
+    }
+
+    if (showQuotaDialog) {
+        QuotaEditorDialog(
+            initialQuota = uiState.connectionSettings.quota,
+            onConfirm = { newQuota ->
+                viewModel.saveQuotaConfig(newQuota)
+                showQuotaDialog = false
+            },
+            onDismiss = { showQuotaDialog = false },
+        )
     }
 
     deviceToRename?.let { target ->
@@ -176,17 +209,18 @@ fun RouterDashboard(
                         titleContentColor = MaterialTheme.colorScheme.onBackground,
                     ),
                     title = {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column {
-                                Text(
-                                    text = "Router H188A",
-                                    style = MaterialTheme.typography.titleLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "Router H188A",
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
                                 StatusPill(
                                     text = if (uiState.connectionSettings.useDemoMode) {
                                         "وضع المعاينة"
@@ -208,14 +242,26 @@ fun RouterDashboard(
                                     } else {
                                         ext.onlineDot
                                     },
+                                    pulseDot = true,
                                     monospace = !uiState.connectionSettings.useDemoMode,
                                 )
+                                if (uiState.connectionSettings.autoRefreshSeconds > 0) {
+                                    StatusPill(
+                                        text = "${uiState.connectionSettings.autoRefreshSeconds}s",
+                                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        monospace = true,
+                                    )
+                                }
                             }
                         }
                     },
                     actions = {
                         IconButton(
-                            onClick = { viewModel.toggleSensitiveInfo() },
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                viewModel.toggleSensitiveInfo()
+                            },
                             modifier = Modifier.testTag("toggle_privacy_button"),
                         ) {
                             Icon(
@@ -224,7 +270,10 @@ fun RouterDashboard(
                             )
                         }
                         IconButton(
-                            onClick = { viewModel.refresh(resetSnapshot = false) },
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                viewModel.refresh(resetSnapshot = false)
+                            },
                             enabled = !uiState.isLoading && !uiState.isBusy,
                             modifier = Modifier.testTag("refresh_button"),
                         ) {
@@ -238,7 +287,10 @@ fun RouterDashboard(
                             }
                         }
                         IconButton(
-                            onClick = { showRebootDialog = true },
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                showRebootDialog = true
+                            },
                             enabled = uiState.snapshot != null && !uiState.isBusy,
                             modifier = Modifier.testTag("topbar_reboot_button"),
                         ) {
@@ -254,32 +306,15 @@ fun RouterDashboard(
             snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
             bottomBar = {
                 if (!useRail) {
-                    NavigationBar(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                    ) {
-                        RouterTab.entries.forEach { tab ->
-                            val selected = uiState.selectedTab == tab
-                            NavigationBarItem(
-                                selected = selected,
-                                onClick = { viewModel.selectTab(tab) },
-                                icon = {
-                                    Icon(
-                                        imageVector = tab.iconFor(selected),
-                                        contentDescription = tab.label,
-                                    )
-                                },
-                                label = {
-                                    Text(
-                                        text = tab.label,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                    )
-                                },
-                                modifier = Modifier.testTag("nav_${tab.name.lowercase()}"),
-                            )
-                        }
-                    }
+                    OneUiFloatingBottomBar(
+                        selectedTab = uiState.selectedTab,
+                        onSelectTab = { tab ->
+                            if (tab != uiState.selectedTab) {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                viewModel.selectTab(tab)
+                            }
+                        },
+                    )
                 }
             },
         ) { padding ->
@@ -301,7 +336,7 @@ fun RouterDashboard(
                                 icon = {
                                     Icon(
                                         imageVector = tab.iconFor(selected),
-                                        contentDescription = tab.label,
+                                        contentDescription = null,
                                     )
                                 },
                                 label = {
@@ -352,6 +387,8 @@ fun RouterDashboard(
                                     when (tab) {
                                         RouterTab.OVERVIEW -> OverviewTab(
                                             snapshot = uiState.snapshot,
+                                            lineHistory = uiState.lineHistory,
+                                            quota = uiState.connectionSettings.quota,
                                             listState = overviewListState,
                                             isLoading = uiState.isLoading,
                                             loadError = uiState.loadError,
@@ -359,6 +396,7 @@ fun RouterDashboard(
                                             showMobileDataWarning = !uiState.connectionSettings.useDemoMode && !isOnLocalNetwork,
                                             onCopiedMessage = viewModel::postMessage,
                                             onRetry = { viewModel.refresh(resetSnapshot = false) },
+                                            onEditQuota = { showQuotaDialog = true },
                                             onOpenSettings = { viewModel.selectTab(RouterTab.SETTINGS) },
                                             onOpenWifi = { viewModel.selectTab(RouterTab.WIFI) },
                                             onOpenDevices = { viewModel.selectTab(RouterTab.DEVICES_DNS) },
@@ -412,15 +450,108 @@ fun RouterDashboard(
                                             isBusy = uiState.isBusy,
                                             testResultMessage = uiState.testResultMessage,
                                             testResultIsSuccess = uiState.testResultIsSuccess,
+                                            aliasCount = uiState.deviceAliases.size,
                                             onMessage = viewModel::postMessage,
                                             onSaveAndTest = viewModel::saveConnectionSettings,
                                             onTestConnection = viewModel::testConnectionDraft,
                                             onThemeModeChange = viewModel::setThemeMode,
+                                            onAmoledBlackChange = viewModel::setAmoledBlack,
+                                            onAutoRefreshChange = viewModel::setAutoRefreshSeconds,
+                                            onEditQuota = { showQuotaDialog = true },
+                                            onClearAliases = viewModel::clearAllDeviceAliases,
                                             onClearPassword = viewModel::clearSavedPassword,
                                             onRebootClick = { showRebootDialog = true },
                                         )
                                     }
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OneUiFloatingBottomBar(
+    selectedTab: RouterTab,
+    onSelectTab: (RouterTab) -> Unit,
+) {
+    val ext = LocalRouterColors.current
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Surface(
+            modifier = Modifier
+                .widthIn(max = 520.dp)
+                .fillMaxWidth(),
+            shape = RoundedCornerShape(32.dp),
+            color = ext.navBarGlass,
+            border = BorderStroke(1.dp, ext.cardBorder),
+            tonalElevation = 3.dp,
+            shadowElevation = 6.dp,
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 6.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RouterTab.entries.forEach { tab ->
+                    val selected = tab == selectedTab
+                    val pillColor by animateColorAsState(
+                        targetValue = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+                        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                        label = "nav_pill_bg",
+                    )
+                    val contentColor by animateColorAsState(
+                        targetValue = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        animationSpec = tween(durationMillis = 160),
+                        label = "nav_pill_fg",
+                    )
+                    val interactionSource = remember { MutableInteractionSource() }
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(54.dp)
+                            .clip(RoundedCornerShape(26.dp))
+                            .clickable(
+                                interactionSource = interactionSource,
+                                indication = ripple(bounded = true),
+                                onClick = { onSelectTab(tab) },
+                            )
+                            .testTag("nav_${tab.name.lowercase()}"),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(26.dp),
+                            color = pillColor,
+                            modifier = Modifier.fillMaxSize(),
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center,
+                            ) {
+                                Icon(
+                                    imageVector = tab.iconFor(selected),
+                                    contentDescription = null,
+                                    tint = contentColor,
+                                    modifier = Modifier.size(21.dp),
+                                )
+                                Text(
+                                    text = tab.label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    color = contentColor,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             }
                         }
                     }

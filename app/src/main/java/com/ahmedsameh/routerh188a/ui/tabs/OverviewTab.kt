@@ -65,6 +65,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import com.ahmedsameh.routerh188a.data.LineHistoryPoint
+import com.ahmedsameh.routerh188a.data.NetworkDiagnostics
+import com.ahmedsameh.routerh188a.data.QuotaConfig
 import com.ahmedsameh.routerh188a.data.RouterSnapshot
 import com.ahmedsameh.routerh188a.ui.JetBrainsMonoFontFamily
 import com.ahmedsameh.routerh188a.ui.LocalRouterColors
@@ -72,15 +75,20 @@ import com.ahmedsameh.routerh188a.ui.components.AlertBanner
 import com.ahmedsameh.routerh188a.ui.components.ElevatedSectionCard
 import com.ahmedsameh.routerh188a.ui.components.HealthScoreRing
 import com.ahmedsameh.routerh188a.ui.components.InfoRow
+import com.ahmedsameh.routerh188a.ui.components.LineTrendSparkline
 import com.ahmedsameh.routerh188a.ui.components.QuickActionTile
 import com.ahmedsameh.routerh188a.ui.components.SpeedGaugeCard
 import com.ahmedsameh.routerh188a.ui.components.StatusPill
 import com.ahmedsameh.routerh188a.ui.components.UsageBreakdownBar
+import com.ahmedsameh.routerh188a.ui.components.formatDecimal1
+import com.ahmedsameh.routerh188a.ui.components.formatTimeShort
 import com.ahmedsameh.routerh188a.ui.components.formatUsage
 
 @Composable
 fun OverviewTab(
     snapshot: RouterSnapshot?,
+    lineHistory: List<LineHistoryPoint>,
+    quota: QuotaConfig,
     listState: LazyListState,
     isLoading: Boolean,
     loadError: String?,
@@ -88,24 +96,27 @@ fun OverviewTab(
     showMobileDataWarning: Boolean,
     onCopiedMessage: (String) -> Unit,
     onRetry: () -> Unit,
+    onEditQuota: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenWifi: () -> Unit,
     onOpenDevices: () -> Unit,
     onReconnectClick: () -> Unit,
     onRebootClick: () -> Unit,
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     val clipboard = LocalClipboardManager.current
     val ext = LocalRouterColors.current
-    // Fixed: remember outside conditional let to keep Compose slot table stable.
     val healthReport = remember(snapshot?.dsl) { snapshot?.dsl?.evaluateHealth() }
     val onlineCount = remember(snapshot?.devices) {
         snapshot?.devices?.count { it.isOnline && !it.isBlocked } ?: 0
     }
+    val downHistory = remember(lineHistory) { lineHistory.map { it.downstreamMbps } }
+    val snrHistory = remember(lineHistory) { lineHistory.map { it.noiseMarginDb } }
 
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         if (showMobileDataWarning) {
@@ -226,23 +237,28 @@ fun OverviewTab(
                 snapshot = data,
                 hideSensitiveInfo = hideSensitiveInfo,
                 onCopyWanIp = {
-                    clipboard.setText(AnnotatedString(data.status.wanIp))
+                    NetworkDiagnostics.copyToClipboard(
+                        context = context,
+                        label = "WAN IP",
+                        text = data.status.wanIp,
+                        sensitive = false,
+                    )
                     onCopiedMessage("تم نسخ WAN IP")
                 },
             )
         }
 
-        // QUICK ACTIONS ROW
+        // QUICK ACTIONS ROW (Router Chef shortcuts)
         item(key = "quick_actions") {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 QuickActionTile(
                     icon = Icons.Rounded.Sync,
                     label = "تغيير IP",
                     tint = MaterialTheme.colorScheme.secondary,
-                    containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
+                    containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
                     onClick = onReconnectClick,
                     modifier = Modifier
                         .weight(1f)
@@ -250,13 +266,27 @@ fun OverviewTab(
                 )
                 QuickActionTile(
                     icon = Icons.Rounded.PowerSettingsNew,
-                    label = "إعادة تشغيل",
+                    label = "ريستارت",
                     tint = MaterialTheme.colorScheme.primary,
-                    containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                    containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.75f),
                     onClick = onRebootClick,
                     modifier = Modifier
                         .weight(1f)
                         .testTag("quick_reboot_button"),
+                )
+                QuickActionTile(
+                    icon = Icons.Rounded.ContentCopy,
+                    label = "تقرير 888",
+                    tint = MaterialTheme.colorScheme.tertiary,
+                    containerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.75f),
+                    onClick = {
+                        val report = data.buildSupportReport(hideSensitiveInfo = hideSensitiveInfo)
+                        clipboard.setText(AnnotatedString(report))
+                        onCopiedMessage("تم نسخ تقرير الخط لدعم فودافون")
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("quick_report_button"),
                 )
                 QuickActionTile(
                     icon = Icons.Rounded.Settings,
@@ -296,6 +326,84 @@ fun OverviewTab(
             }
         }
 
+        // VODAFONE QUOTA CALCULATOR CARD (Router Chef Pro extra)
+        item(key = "quota_calculator") {
+            val pctRemaining = ((1f - quota.usedFraction) * 100f).toInt().coerceIn(0, 100)
+            val quotaColor = when {
+                pctRemaining >= 40 -> MaterialTheme.colorScheme.tertiary
+                pctRemaining >= 20 -> ext.warning
+                else -> MaterialTheme.colorScheme.error
+            }
+            ElevatedSectionCard(
+                title = "حاسبة الباقة الشهرية",
+                icon = Icons.Rounded.DataUsage,
+                trailing = {
+                    TextButton(
+                        onClick = onEditQuota,
+                        modifier = Modifier.testTag("edit_quota_button"),
+                    ) {
+                        Text("تعديل", fontWeight = FontWeight.Bold)
+                    }
+                },
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.Bottom,
+                ) {
+                    Column {
+                        Text(
+                            text = "المتبقي من باقة ${quota.totalGb} GB",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                            Text(
+                                text = "${formatDecimal1(quota.remainingGb)} GB",
+                                style = MaterialTheme.typography.headlineSmall.copy(
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                ),
+                                color = quotaColor,
+                            )
+                        }
+                    }
+                    StatusPill(
+                        text = "$pctRemaining% متبقي",
+                        containerColor = quotaColor.copy(alpha = 0.14f),
+                        contentColor = quotaColor,
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                androidx.compose.material3.LinearProgressIndicator(
+                    progress = { (1f - quota.usedFraction).coerceIn(0f, 1f) },
+                    color = quotaColor,
+                    trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(9.dp)
+                        .clip(RoundedCornerShape(50)),
+                )
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "المسموح يوميًا: ${formatDecimal1(quota.dailyBudgetGb)} GB",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        text = "باقي ${quota.daysLeftInCycle} يوم للتجديد",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+
         // DSL HEALTH SCORE & DIAGNOSTICS
         item(key = "dsl_health") {
             val scoreColor = when {
@@ -327,22 +435,19 @@ fun OverviewTab(
                     )
                     Column(
                         modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         InfoRow("SNR التنزيل", "${data.dsl.noiseMarginDb} dB", ltrValue = true, valueColor = scoreColor)
                         InfoRow("التوهين", "${data.dsl.attenuationDb} dB", ltrValue = true)
-                        if (data.dsl.crcErrors > 0) {
-                            InfoRow(
-                                "أخطاء CRC",
-                                data.dsl.crcErrors.toString(),
-                                ltrValue = true,
-                                valueColor = if (data.dsl.crcErrors >= 100) MaterialTheme.colorScheme.error else ext.warning,
-                            )
-                        }
+                        InfoRow("الباقة الأنسب", data.dsl.recommendedVodafoneTier(), monospace = false)
                     }
                 }
 
-                if (data.dsl.upstreamNoiseMarginDb > 0.0 || data.dsl.upstreamAttenuationDb > 0.0) {
+                if (data.dsl.upstreamNoiseMarginDb > 0.0 ||
+                    data.dsl.upstreamAttenuationDb > 0.0 ||
+                    data.dsl.crcErrors > 0 ||
+                    data.dsl.fecErrors > 0
+                ) {
                     HorizontalDivider(
                         modifier = Modifier.padding(vertical = 10.dp),
                         color = MaterialTheme.colorScheme.outlineVariant,
@@ -352,6 +457,17 @@ fun OverviewTab(
                     }
                     if (data.dsl.upstreamAttenuationDb > 0.0) {
                         InfoRow("التوهين (رفع)", "${data.dsl.upstreamAttenuationDb} dB", ltrValue = true)
+                    }
+                    if (data.dsl.crcErrors > 0) {
+                        InfoRow(
+                            "أخطاء CRC",
+                            data.dsl.crcErrors.toString(),
+                            ltrValue = true,
+                            valueColor = if (data.dsl.crcErrors >= 100) MaterialTheme.colorScheme.error else ext.warning,
+                        )
+                    }
+                    if (data.dsl.fecErrors > 0) {
+                        InfoRow("أخطاء FEC", data.dsl.fecErrors.toString(), ltrValue = true)
                     }
                 }
 
@@ -381,14 +497,41 @@ fun OverviewTab(
                         }
                     }
                 }
+
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    text = "استقرار سرعة التنزيل (${lineHistory.size} قراءة)",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(6.dp))
+                LineTrendSparkline(
+                    values = downHistory,
+                    lineColor = MaterialTheme.colorScheme.primary,
+                    unit = "Mbps",
+                )
+                if (snrHistory.size >= 2) {
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = "استقرار SNR (هامش الضوضاء)",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    LineTrendSparkline(
+                        values = snrHistory,
+                        lineColor = scoreColor,
+                        unit = "dB",
+                    )
+                }
             }
         }
 
         // NETWORK SUMMARY & USAGE
         item(key = "network_summary") {
             ElevatedSectionCard(
-                title = "ملخص الشبكة والاستهلاك",
-                icon = Icons.Rounded.DataUsage,
+                title = "ملخص الشبكة والجلسة",
+                icon = Icons.Rounded.Wifi,
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -410,12 +553,51 @@ fun OverviewTab(
                     )
                 }
                 Spacer(Modifier.height(10.dp))
+                // Fixed bidi layout: keep Arabic status pill separate from LTR 5GHz SSID
                 data.wifi.ssid5g?.let { ssid5 ->
-                    InfoRow(
-                        "شبكة 5 GHz",
-                        if (data.wifi.enabled5g) ssid5 else "$ssid5 (معطلة)",
-                        ltrValue = true,
-                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 5.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "شبكة 5 GHz",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            StatusPill(
+                                text = if (data.wifi.enabled5g) "مفعّلة" else "معطّلة",
+                                containerColor = if (data.wifi.enabled5g) {
+                                    MaterialTheme.colorScheme.tertiaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerHigh
+                                },
+                                contentColor = if (data.wifi.enabled5g) {
+                                    MaterialTheme.colorScheme.onTertiaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                            )
+                            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                Text(
+                                    text = ssid5,
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        fontWeight = FontWeight.Medium,
+                                    ),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
                 }
                 InfoRow("DNS الأساسي", data.primaryDns, ltrValue = true)
                 InfoRow("استهلاك الجلسة", formatUsage(data.usageTodayMb), ltrValue = true)
@@ -431,6 +613,14 @@ fun OverviewTab(
             ElevatedSectionCard(
                 title = "معلومات الجهاز",
                 icon = Icons.Rounded.Router,
+                trailing = {
+                    StatusPill(
+                        text = formatTimeShort(data.capturedAtMs),
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        monospace = true,
+                    )
+                },
             ) {
                 InfoRow("الموديل", data.status.model, ltrValue = true)
                 InfoRow("الفيرموير", data.status.firmware, ltrValue = true)

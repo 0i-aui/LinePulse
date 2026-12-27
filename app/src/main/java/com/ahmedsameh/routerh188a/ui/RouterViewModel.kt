@@ -4,10 +4,12 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.ahmedsameh.routerh188a.data.ConnectedDevice
+import com.ahmedsameh.routerh188a.data.LineHistoryPoint
 import com.ahmedsameh.routerh188a.data.MockRouterClient
 import com.ahmedsameh.routerh188a.data.NetworkDiagnostics
 import com.ahmedsameh.routerh188a.data.NetworkValidators
 import com.ahmedsameh.routerh188a.data.PingTargetResult
+import com.ahmedsameh.routerh188a.data.QuotaConfig
 import com.ahmedsameh.routerh188a.data.RouterClient
 import com.ahmedsameh.routerh188a.data.RouterConnectionSettings
 import com.ahmedsameh.routerh188a.data.RouterSnapshot
@@ -17,6 +19,8 @@ import com.ahmedsameh.routerh188a.data.WifiUpdate
 import com.ahmedsameh.routerh188a.data.ZteH188aClient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -49,6 +53,7 @@ data class RouterUiState(
     val pingResults: List<PingTargetResult> = emptyList(),
     val isPinging: Boolean = false,
     val wifiSaveCount: Int = 0,
+    val lineHistory: List<LineHistoryPoint> = emptyList(),
 )
 
 class RouterViewModel(application: Application) : AndroidViewModel(application) {
@@ -57,6 +62,7 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
     private var activeClient: RouterClient = createClient(credentialsStore.loadSettings())
     private var loadJob: Job? = null
     private var pingJob: Job? = null
+    private var autoRefreshJob: Job? = null
 
     private val _uiState = MutableStateFlow(
         RouterUiState(
@@ -75,6 +81,7 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
 
     init {
         refresh(resetSnapshot = false)
+        restartAutoRefreshLoop(_uiState.value.connectionSettings.autoRefreshSeconds)
     }
 
     fun selectTab(tab: RouterTab) {
@@ -101,7 +108,22 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
             }
             try {
                 val snap = activeClient.snapshot()
-                _uiState.update { it.copy(snapshot = snap, isLoading = false, loadError = null) }
+                _uiState.update { current ->
+                    val newPoint = LineHistoryPoint(
+                        downstreamMbps = snap.dsl.downstreamMbps,
+                        upstreamMbps = snap.dsl.upstreamMbps,
+                        noiseMarginDb = snap.dsl.noiseMarginDb,
+                        timestampMs = snap.capturedAtMs,
+                    )
+                    val baseHistory = if (resetSnapshot) emptyList() else current.lineHistory
+                    val updatedHistory = (baseHistory + newPoint).takeLast(MAX_HISTORY_POINTS)
+                    current.copy(
+                        snapshot = snap,
+                        isLoading = false,
+                        loadError = null,
+                        lineHistory = updatedHistory,
+                    )
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -316,6 +338,34 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(connectionSettings = credentialsStore.loadSettings()) }
     }
 
+    fun setAmoledBlack(enabled: Boolean) {
+        credentialsStore.saveAmoledBlack(enabled)
+        _uiState.update { it.copy(connectionSettings = credentialsStore.loadSettings()) }
+    }
+
+    fun setAutoRefreshSeconds(seconds: Int) {
+        credentialsStore.saveAutoRefreshSeconds(seconds)
+        val updated = credentialsStore.loadSettings()
+        _uiState.update { it.copy(connectionSettings = updated) }
+        restartAutoRefreshLoop(updated.autoRefreshSeconds)
+        postMessage(
+            if (updated.autoRefreshSeconds == 0) "تم إيقاف التحديث التلقائي."
+            else "التحديث التلقائي كل ${updated.autoRefreshSeconds} ثانية.",
+        )
+    }
+
+    fun saveQuotaConfig(quota: QuotaConfig) {
+        credentialsStore.saveQuotaConfig(quota)
+        _uiState.update { it.copy(connectionSettings = credentialsStore.loadSettings()) }
+        postMessage("تم تحديث بيانات الباقة الشهرية.")
+    }
+
+    fun clearAllDeviceAliases() {
+        credentialsStore.clearAllDeviceAliases()
+        _uiState.update { it.copy(deviceAliases = emptyMap()) }
+        postMessage("تم مسح جميع أسماء الأجهزة المخصصة.")
+    }
+
     fun clearSavedPassword() {
         credentialsStore.clearPassword()
         val updatedSettings = credentialsStore.loadSettings()
@@ -346,6 +396,20 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
         return _uiState.value.deviceAliases[normalized] ?: device.name
     }
 
+    private fun restartAutoRefreshLoop(seconds: Int) {
+        autoRefreshJob?.cancel()
+        if (seconds <= 0) return
+        autoRefreshJob = viewModelScope.launch {
+            while (isActive) {
+                delay(seconds * 1_000L)
+                val s = _uiState.value
+                if (!s.isBusy && !s.isLoading) {
+                    refresh(resetSnapshot = false)
+                }
+            }
+        }
+    }
+
     private fun createClient(settings: RouterConnectionSettings): RouterClient {
         return if (settings.useDemoMode || !RouterConnectionSettings.isSupportedGatewayIp(settings.gatewayIp)) {
             MockRouterClient()
@@ -353,8 +417,12 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
             ZteH188aClient(
                 gatewayIp = settings.gatewayIp,
                 username = settings.username,
-                password = credentialsStore.loadPassword(),
+                passwordProvider = { credentialsStore.loadPassword() },
             )
         }
+    }
+
+    companion object {
+        private const val MAX_HISTORY_POINTS = 14
     }
 }

@@ -51,18 +51,19 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import com.ahmedsameh.routerh188a.data.NetworkDiagnostics
 import com.ahmedsameh.routerh188a.data.NetworkValidators
 import com.ahmedsameh.routerh188a.data.RouterSnapshot
 import com.ahmedsameh.routerh188a.data.WifiUpdate
 import com.ahmedsameh.routerh188a.data.ZteH188aParser
+import com.ahmedsameh.routerh188a.ui.LocalRouterColors
+import com.ahmedsameh.routerh188a.ui.components.AlertBanner
 import com.ahmedsameh.routerh188a.ui.components.ElevatedSectionCard
 import com.ahmedsameh.routerh188a.ui.components.LtrTextField
 import com.ahmedsameh.routerh188a.ui.components.StatusPill
@@ -86,7 +87,6 @@ fun WifiTab(
     onSaveWifi: (WifiUpdate) -> Unit,
 ) {
     val wifi = snapshot?.wifi
-    val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
 
     var ssid by remember(wifi?.ssid) { mutableStateOf(wifi?.ssid ?: "") }
@@ -127,6 +127,43 @@ fun WifiTab(
     val ssid5gValid = !show5gSection || ssid5g.isBlank() || NetworkValidators.isValidSsid(ssid5g)
     val pass5gValid = password5g.isEmpty() || NetworkValidators.isValidWifiPassword(password5g)
 
+    val ext = LocalRouterColors.current
+    val initialPower = remember(wifi?.signalPercent) {
+        POWER_OPTIONS.minByOrNull { abs(it - (wifi?.signalPercent ?: 100)) } ?: 100
+    }
+    val hasUnsavedChanges = remember(
+        wifi,
+        ssid,
+        newPassword,
+        wifiEnabled,
+        hiddenSsid,
+        selectedChannel,
+        selectedPower,
+        ssid5g,
+        enabled5g,
+        selectedChannel5g,
+        hidden5g,
+        password5g,
+        maxDevices,
+        selectedSpeedLimit,
+    ) {
+        wifi != null && (
+            ssid != wifi.ssid ||
+                newPassword.isNotEmpty() ||
+                wifiEnabled != wifi.enabled ||
+                hiddenSsid != wifi.hidden ||
+                !selectedChannel.equals(wifi.channel, ignoreCase = true) ||
+                selectedPower != initialPower ||
+                (show5gSection && ssid5g != (wifi.ssid5g ?: "")) ||
+                (show5gSection && enabled5g != wifi.enabled5g) ||
+                (show5gSection && !selectedChannel5g.equals(wifi.channel5g, ignoreCase = true)) ||
+                (show5gSection && hidden5g != wifi.hidden5g) ||
+                password5g.isNotEmpty() ||
+                maxDevices.roundToInt() != wifi.maxDevices ||
+                selectedSpeedLimit != wifi.speedLimitMbps
+            )
+    }
+
     val canSave = !isBusy && snapshot != null && ssidValid && passValid && ssid5gValid && pass5gValid
 
     LazyColumn(
@@ -134,9 +171,44 @@ fun WifiTab(
         modifier = Modifier
             .fillMaxSize()
             .imePadding(),
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
+        if (hasUnsavedChanges) {
+            item(key = "unsaved_banner") {
+                AlertBanner(
+                    icon = Icons.Rounded.Save,
+                    title = "لديك تعديلات غير محفوظة",
+                    message = "اضغط حفظ بالأسفل لتطبيق الإعدادات على الراوتر.",
+                    containerColor = ext.warningContainer,
+                    contentColor = ext.onWarningContainer,
+                    action = {
+                        androidx.compose.material3.TextButton(
+                            onClick = {
+                                wifi?.let {
+                                    ssid = it.ssid
+                                    newPassword = ""
+                                    wifiEnabled = it.enabled
+                                    hiddenSsid = it.hidden
+                                    selectedChannel = it.channel
+                                    selectedPower = initialPower
+                                    ssid5g = it.ssid5g ?: ""
+                                    enabled5g = it.enabled5g
+                                    selectedChannel5g = it.channel5g
+                                    hidden5g = it.hidden5g
+                                    password5g = ""
+                                    maxDevices = it.maxDevices.toFloat()
+                                    selectedSpeedLimit = it.speedLimitMbps
+                                }
+                            },
+                            modifier = Modifier.testTag("reset_wifi_changes_button"),
+                        ) {
+                            Text("تراجع", color = ext.onWarningContainer, fontWeight = FontWeight.Bold)
+                        }
+                    },
+                )
+            }
+        }
         // BAND OVERVIEW CHIPS
         if (wifi != null) {
             item(key = "band_summary") {
@@ -345,7 +417,12 @@ fun WifiTab(
                             } else {
                                 "SSID: ${ssid.trim()}"
                             }
-                            clipboard.setText(AnnotatedString(qrPayload))
+                            NetworkDiagnostics.copyToClipboard(
+                                context = context,
+                                label = "Wi-Fi QR",
+                                text = qrPayload,
+                                sensitive = newPassword.isNotEmpty(),
+                            )
                             onCopiedMessage(
                                 if (newPassword.isNotEmpty()) "تم نسخ بيانات الواي فاي بصيغة QR" else "تم نسخ اسم الشبكة",
                             )

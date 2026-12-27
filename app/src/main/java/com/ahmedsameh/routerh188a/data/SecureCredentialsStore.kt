@@ -32,6 +32,13 @@ class SecureCredentialsStore(context: Context) {
             hasSavedPassword = !prefs.getString(KEY_PASSWORD_ENC, null).isNullOrEmpty(),
             useDemoMode = prefs.getBoolean(KEY_DEMO_MODE, true),
             themeMode = themeMode,
+            amoledBlack = prefs.getBoolean(KEY_AMOLED_BLACK, false),
+            autoRefreshSeconds = prefs.getInt(KEY_AUTO_REFRESH_SECONDS, 0),
+            quota = QuotaConfig(
+                totalGb = prefs.getInt(KEY_QUOTA_TOTAL_GB, 250).coerceAtLeast(10),
+                remainingGb = prefs.getFloat(KEY_QUOTA_REMAINING_GB, 142.0f).toDouble().coerceAtLeast(0.0),
+                daysLeftInCycle = prefs.getInt(KEY_QUOTA_DAYS_LEFT, 14).coerceIn(0, 31),
+            ),
         )
     }
 
@@ -103,11 +110,38 @@ class SecureCredentialsStore(context: Context) {
         prefs.edit().putString(KEY_THEME_MODE, themeMode.name).apply()
     }
 
+    fun saveAmoledBlack(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_AMOLED_BLACK, enabled).apply()
+    }
+
+    fun saveAutoRefreshSeconds(seconds: Int) {
+        val allowed = if (seconds in RouterConnectionSettings.AUTO_REFRESH_OPTIONS_SECONDS) seconds else 0
+        prefs.edit().putInt(KEY_AUTO_REFRESH_SECONDS, allowed).apply()
+    }
+
+    fun saveQuotaConfig(quota: QuotaConfig) {
+        prefs.edit()
+            .putInt(KEY_QUOTA_TOTAL_GB, quota.totalGb.coerceAtLeast(10))
+            .putFloat(KEY_QUOTA_REMAINING_GB, quota.remainingGb.coerceIn(0.0, quota.totalGb.toDouble()).toFloat())
+            .putInt(KEY_QUOTA_DAYS_LEFT, quota.daysLeftInCycle.coerceIn(0, 31))
+            .apply()
+    }
+
     fun clearPassword() {
         prefs.edit()
             .remove(KEY_PASSWORD_IV)
             .remove(KEY_PASSWORD_ENC)
             .apply()
+    }
+
+    fun clearAllDeviceAliases() {
+        val editor = prefs.edit()
+        for (k in prefs.all.keys) {
+            if (k.startsWith(ALIAS_PREFIX)) {
+                editor.remove(k)
+            }
+        }
+        editor.apply()
     }
 
     fun loadDeviceAliases(): Map<String, String> {
@@ -163,6 +197,11 @@ class SecureCredentialsStore(context: Context) {
         private const val KEY_PASSWORD_IV = "password_iv"
         private const val KEY_DEMO_MODE = "demo_mode"
         private const val KEY_THEME_MODE = "theme_mode"
+        private const val KEY_AMOLED_BLACK = "amoled_black"
+        private const val KEY_AUTO_REFRESH_SECONDS = "auto_refresh_seconds"
+        private const val KEY_QUOTA_TOTAL_GB = "quota_total_gb"
+        private const val KEY_QUOTA_REMAINING_GB = "quota_remaining_gb"
+        private const val KEY_QUOTA_DAYS_LEFT = "quota_days_left"
         private const val ALIAS_PREFIX = "alias_"
         private const val MAX_ALIAS_LENGTH = 40
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"

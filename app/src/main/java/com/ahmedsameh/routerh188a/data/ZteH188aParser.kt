@@ -31,6 +31,7 @@ object ZteH188aParser {
         Regex("""Frm_Logintoken["']?\s*(?:value\s*=|:)\s*["']([^"']+)["']"""),
         Regex("""getObj\(["']Frm_Logintoken["']\)\.value\s*=\s*["']([^"']+)["']"""),
         Regex("""<loginToken>([^<]+)</loginToken>"""),
+        Regex("""["']login_token["']\s*[:=]\s*["']([^"']+)["']"""),
     )
 
     sealed interface LoginResult {
@@ -218,6 +219,10 @@ object ZteH188aParser {
             ?: params["CRCErrors"]?.toIntOrNull()
             ?: params["ATUCCRCErrors"]?.toIntOrNull()
             ?: 0
+        val fecErrors = params["DownstreamFECErrors"]?.toIntOrNull()
+            ?: params["FECErrors"]?.toIntOrNull()
+            ?: params["ATUCFECErrors"]?.toIntOrNull()
+            ?: 0
         val modulation = params["ModulationType"] ?: params["StandardUsed"] ?: "VDSL2"
 
         return DslInfo(
@@ -232,6 +237,7 @@ object ZteH188aParser {
             upstreamAttenuationDb = round1(upAttDb),
             upstreamNoiseMarginDb = round1(upSnrDb),
             crcErrors = crcErrors.coerceAtLeast(0),
+            fecErrors = fecErrors.coerceAtLeast(0),
         )
     }
 

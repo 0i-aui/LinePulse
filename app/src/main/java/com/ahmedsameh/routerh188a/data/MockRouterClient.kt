@@ -63,6 +63,15 @@ class MockRouterClient : RouterClient {
                 ipAddress = "192.168.1.25",
                 isBlocked = false,
             ),
+            ConnectedDevice(
+                name = "PlayStation 5",
+                macMasked = "AA:BB:••:••:••:04",
+                ipMasked = "192.168.1.34",
+                connectionType = "Wi-Fi 5G",
+                macAddress = "AA:BB:00:00:00:04",
+                ipAddress = "192.168.1.34",
+                isBlocked = false,
+            ),
         ),
         dsl = DslInfo(
             lineStatus = "Showtime (Up)",
@@ -76,6 +85,7 @@ class MockRouterClient : RouterClient {
             upstreamAttenuationDb = 8.4,
             upstreamNoiseMarginDb = 15.1,
             crcErrors = 2,
+            fecErrors = 18,
         ),
         primaryDns = "1.1.1.1",
         secondaryDns = "1.0.0.1",
@@ -85,7 +95,9 @@ class MockRouterClient : RouterClient {
         txMb = 470,
     )
 
-    override suspend fun snapshot(): RouterSnapshot = mutex.withLock { state }
+    override suspend fun snapshot(): RouterSnapshot = mutex.withLock {
+        state.copy(capturedAtMs = System.currentTimeMillis())
+    }
 
     override suspend fun testConnection(): Result<RouterStatus> = mutex.withLock {
         Result.success(state.status)
