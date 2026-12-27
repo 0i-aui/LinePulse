@@ -1,175 +1,320 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
-  Activity,
+  AlertTriangle,
   Ban,
   Cable,
+  Camera,
+  Clock,
   Copy,
+  Cpu,
   Gamepad2,
-  Globe,
   Laptop,
   Pencil,
   Plus,
+  Printer,
+  Router,
   Search,
   SearchX,
+  ShieldAlert,
+  ShieldCheck,
   Smartphone,
+  Trash2,
   Tv,
   Wifi,
   X,
 } from 'lucide-react';
 import {
   ConnectedDevice,
-  DNS_PRESETS,
+  DEVICE_CATEGORY_LABELS,
+  DeviceCategory,
+  MacFilterMode,
+  NetworkEvent,
   NetworkValidators,
   RouterSnapshot,
 } from '../../data/routerModels';
 import {
-  NetworkDiagnostics,
-  PingTargetResult,
-} from '../../data/networkDiagnostics';
+  inferDeviceCategory,
+  lookupMacVendor,
+} from '../../data/macVendorLookup';
+import { NetworkDiagnostics } from '../../data/networkDiagnostics';
 import {
+  AlertBanner,
   ElevatedSectionCard,
-  LtrTextField,
+  formatTimeShort,
   StatusPill,
 } from '../RouterComponents';
+import { MacFilterCard } from './MacFilterCard';
 
 enum DeviceFilter {
   ALL = 'ALL',
   ONLINE = 'ONLINE',
+  UNTRUSTED = 'UNTRUSTED',
   BLOCKED = 'BLOCKED',
 }
 
 const FILTER_LABELS: Record<DeviceFilter, string> = {
   [DeviceFilter.ALL]: 'الكل',
   [DeviceFilter.ONLINE]: 'متصل',
+  [DeviceFilter.UNTRUSTED]: 'جديد / غير موثوق',
   [DeviceFilter.BLOCKED]: 'محظور',
 };
+
+function CategoryIcon({
+  category,
+  isBlocked,
+  connectionType,
+}: {
+  category: DeviceCategory;
+  isBlocked: boolean;
+  connectionType: string;
+}) {
+  if (isBlocked) return <Ban className="w-[22px] h-[22px]" />;
+  switch (category) {
+    case DeviceCategory.PHONE:
+      return <Smartphone className="w-[22px] h-[22px]" />;
+    case DeviceCategory.LAPTOP:
+      return <Laptop className="w-[22px] h-[22px]" />;
+    case DeviceCategory.TV:
+      return <Tv className="w-[22px] h-[22px]" />;
+    case DeviceCategory.GAMING:
+      return <Gamepad2 className="w-[22px] h-[22px]" />;
+    case DeviceCategory.CAMERA:
+      return <Camera className="w-[22px] h-[22px]" />;
+    case DeviceCategory.PRINTER:
+      return <Printer className="w-[22px] h-[22px]" />;
+    case DeviceCategory.NETWORK:
+      return <Router className="w-[22px] h-[22px]" />;
+    case DeviceCategory.IOT:
+      return <Cpu className="w-[22px] h-[22px]" />;
+    default:
+      if (/lan/i.test(connectionType)) return <Cable className="w-[22px] h-[22px]" />;
+      if (/wi-fi/i.test(connectionType)) return <Wifi className="w-[22px] h-[22px]" />;
+      return <Smartphone className="w-[22px] h-[22px]" />;
+  }
+}
+
+function eventAccentColor(kind: NetworkEvent['kind']): string {
+  switch (kind) {
+    case 'device_joined':
+      return 'var(--tertiary)';
+    case 'device_left':
+      return 'var(--on-surface-variant)';
+    case 'ip_changed':
+    case 'wan_reconnected':
+      return 'var(--secondary)';
+    case 'device_blocked':
+    case 'router_rebooted':
+      return 'var(--error)';
+    case 'device_unblocked':
+      return 'var(--tertiary)';
+    default:
+      return 'var(--primary)';
+  }
+}
 
 interface DevicesDnsTabProps {
   snapshot: RouterSnapshot | null;
   deviceAliases: Record<string, string>;
+  deviceCategories: Record<string, DeviceCategory>;
+  trustedMacs: string[];
+  newDeviceMacs: string[];
+  events: NetworkEvent[];
   isBusy: boolean;
   hideSensitiveInfo: boolean;
-  pingResults: PingTargetResult[];
-  isPinging: boolean;
   onCopiedMessage: (msg: string) => void;
   onManualBlockClick: () => void;
   onRenameDevice: (device: ConnectedDevice) => void;
+  onToggleTrust: (device: ConnectedDevice) => void;
   onToggleBlock: (device: ConnectedDevice, block: boolean) => void;
-  onApplyDns: (primary: string, secondary: string) => void;
-  onRunPing: () => void;
+  onRequestMacFilterMode: (mode: MacFilterMode) => void;
+  onAddMacFilterEntry: (mac: string, name: string) => void;
+  onAddAllOnlineToMacFilter: () => void;
+  onRemoveMacFilterEntry: (mac: string, viewName?: string) => void;
+  onClearEvents: () => void;
+  onOpenSettings: () => void;
 }
 
 export function DevicesDnsTab({
   snapshot,
   deviceAliases,
+  deviceCategories,
+  trustedMacs,
+  newDeviceMacs,
+  events,
   isBusy,
   hideSensitiveInfo,
-  pingResults,
-  isPinging,
   onCopiedMessage,
   onManualBlockClick,
   onRenameDevice,
+  onToggleTrust,
   onToggleBlock,
-  onApplyDns,
-  onRunPing,
+  onRequestMacFilterMode,
+  onAddMacFilterEntry,
+  onAddAllOnlineToMacFilter,
+  onRemoveMacFilterEntry,
+  onClearEvents,
+  onOpenSettings,
 }: DevicesDnsTabProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [deviceFilter, setDeviceFilter] = useState<DeviceFilter>(
     DeviceFilter.ALL,
   );
-  const [primaryDns, setPrimaryDns] = useState(
-    snapshot?.primaryDns && snapshot.primaryDns !== '—'
-      ? snapshot.primaryDns
-      : '',
+
+  const trustedSet = useMemo(
+    () => new Set(trustedMacs.map((m) => NetworkValidators.normalizeMac(m))),
+    [trustedMacs],
   );
-  const [secondaryDns, setSecondaryDns] = useState(
-    snapshot?.secondaryDns && snapshot.secondaryDns !== '—'
-      ? snapshot.secondaryDns
-      : '',
+  const newSet = useMemo(
+    () => new Set(newDeviceMacs.map((m) => NetworkValidators.normalizeMac(m))),
+    [newDeviceMacs],
   );
 
-  useEffect(() => {
-    setPrimaryDns(
-      snapshot?.primaryDns && snapshot.primaryDns !== '—'
-        ? snapshot.primaryDns
-        : '',
-    );
-  }, [snapshot?.primaryDns]);
-
-  useEffect(() => {
-    setSecondaryDns(
-      snapshot?.secondaryDns && snapshot.secondaryDns !== '—'
-        ? snapshot.secondaryDns
-        : '',
-    );
-  }, [snapshot?.secondaryDns]);
+  const macFilterMode = snapshot?.macFilter?.mode ?? 'disabled';
+  const allowedMacMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const entry of snapshot?.macFilter?.entries ?? []) {
+      map.set(entry.macAddress, entry.viewName);
+    }
+    return map;
+  }, [snapshot?.macFilter?.entries]);
 
   const allDevices = snapshot?.devices ?? [];
-  const { onlineCount, blockedCount } = useMemo(() => {
-    let online = 0;
-    let blocked = 0;
-    for (const dev of allDevices) {
-      if (dev.isBlocked) blocked++;
-      else if (dev.isOnline) online++;
-    }
-    return { onlineCount: online, blockedCount: blocked };
-  }, [allDevices]);
+  const { onlineCount, untrustedCount, blockedCount, alertDevicesCount } =
+    useMemo(() => {
+      let online = 0;
+      let untrusted = 0;
+      let blocked = 0;
+      let alerts = 0;
+      for (const dev of allDevices) {
+        const norm = NetworkValidators.normalizeMac(dev.macAddress);
+        const isTrusted = trustedSet.has(norm);
+        const isNew = newSet.has(norm);
+        if (dev.isBlocked) {
+          blocked++;
+        } else {
+          if (dev.isOnline) online++;
+          if (!isTrusted) untrusted++;
+          if (!isTrusted && isNew && dev.isOnline) alerts++;
+        }
+      }
+      return {
+        onlineCount: online,
+        untrustedCount: untrusted,
+        blockedCount: blocked,
+        alertDevicesCount: alerts,
+      };
+    }, [allDevices, trustedSet, newSet]);
 
   const filteredDevices = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return allDevices.filter((dev) => {
-      const alias =
-        deviceAliases[NetworkValidators.normalizeMac(dev.macAddress)];
+      const norm = NetworkValidators.normalizeMac(dev.macAddress);
+      const alias = deviceAliases[norm];
+      const vendorInfo = lookupMacVendor(dev.macAddress);
+      const isTrusted = trustedSet.has(norm);
       const displayName = alias ?? dev.name;
+
       const matchesFilter =
         deviceFilter === DeviceFilter.ALL
           ? true
           : deviceFilter === DeviceFilter.ONLINE
             ? dev.isOnline && !dev.isBlocked
-            : dev.isBlocked;
+            : deviceFilter === DeviceFilter.UNTRUSTED
+              ? !isTrusted && !dev.isBlocked
+              : dev.isBlocked;
+
       const matchesSearch =
         !q ||
         displayName.toLowerCase().includes(q) ||
         dev.name.toLowerCase().includes(q) ||
+        vendorInfo.vendor.toLowerCase().includes(q) ||
         dev.ipAddress.toLowerCase().includes(q) ||
         dev.ipMasked.toLowerCase().includes(q) ||
         dev.macMasked.toLowerCase().includes(q) ||
         dev.macAddress.toLowerCase().includes(q);
+
       return matchesFilter && matchesSearch;
     });
-  }, [allDevices, deviceAliases, deviceFilter, searchQuery]);
+  }, [allDevices, deviceAliases, deviceFilter, searchQuery, trustedSet]);
 
-  const primaryValid =
-    !primaryDns.trim() || NetworkValidators.isValidIpv4(primaryDns);
-  const secondaryValid =
-    !secondaryDns.trim() || NetworkValidators.isValidIpv4(secondaryDns);
+  if (!snapshot) {
+    return (
+      <div className="space-y-3.5 pb-6">
+        <div className="rounded-[24px] bg-[var(--surface-container)] border border-[var(--card-border)] p-6 flex flex-col items-center text-center">
+          <div className="w-12 h-12 rounded-[16px] bg-[var(--primary-container)] text-[var(--primary)] flex items-center justify-center mb-3">
+            <Smartphone className="w-6 h-6" />
+          </div>
+          <h2 className="text-[16px] font-bold text-[var(--on-surface)]">
+            اتصل بالراوتر لعرض الأجهزة
+          </h2>
+          <p className="text-[13px] text-[var(--on-surface-variant)] mt-1.5 max-w-[340px] leading-[20px]">
+            يعرض هذا القسم الأجهزة الحقيقية المتصلة براوترك مع الشركة المصنّعة
+            وكشف الأجهزة الجديدة وتنبيهات الدخلاء.
+          </p>
+          <button
+            type="button"
+            onClick={onOpenSettings}
+            className="mt-4 px-6 h-11 rounded-full bg-[var(--primary)] text-[var(--on-primary)] text-[13.5px] font-bold hover:opacity-92 cursor-pointer"
+          >
+            إعدادات الاتصال
+          </button>
+        </div>
 
-  const fastestDnsResult = useMemo(() => {
-    const reachable = pingResults.filter(
-      (r) => r.dnsPreset !== null && r.reachable && r.latencyMs !== null,
+        <EventTimelineCard events={events} onClearEvents={onClearEvents} />
+      </div>
     );
-    if (reachable.length === 0) return null;
-    return reachable.reduce((best, cur) =>
-      (cur.latencyMs ?? Infinity) < (best.latencyMs ?? Infinity) ? cur : best,
-    );
-  }, [pingResults]);
+  }
 
   return (
     <div className="space-y-3.5 pb-6">
+      {/* Intruder / New Device Alert Banner */}
+      {alertDevicesCount > 0 && (
+        <AlertBanner
+          icon={ShieldAlert}
+          title={`تنبيه: ${alertDevicesCount} جهاز جديد غير موثوق`}
+          message="انضم جهاز غير مضاف لقائمة الموثوقين على شبكتك. راجع القائمة لتمييزه كموثوق أو حظره فورًا."
+          backgroundColor="var(--warning-container)"
+          color="var(--on-warning-container)"
+          action={
+            <button
+              type="button"
+              onClick={() => setDeviceFilter(DeviceFilter.UNTRUSTED)}
+              className="px-3 py-1.5 rounded-full text-[12.5px] font-bold hover:bg-black/5 cursor-pointer whitespace-nowrap"
+            >
+              عرض
+            </button>
+          }
+        />
+      )}
+
+      {/* Router MAC Access Control (Whitelist / Blacklist / Disabled) */}
+      <MacFilterCard
+        snapshot={snapshot}
+        deviceAliases={deviceAliases}
+        hideSensitiveInfo={hideSensitiveInfo}
+        isBusy={isBusy}
+        onRequestModeChange={onRequestMacFilterMode}
+        onAddMac={onAddMacFilterEntry}
+        onAddAllOnline={onAddAllOnlineToMacFilter}
+        onRemoveMac={onRemoveMacFilterEntry}
+      />
+
       {/* Search & Filters Card */}
       <ElevatedSectionCard
         title={`الأجهزة المتصلة (${allDevices.length})`}
         icon={Smartphone}
         trailing={
-          <button
-            type="button"
-            disabled={isBusy}
-            onClick={onManualBlockClick}
-            aria-label="حظر MAC يدويًا"
-            className="w-10 h-10 rounded-full flex items-center justify-center text-[var(--primary)] hover:bg-[var(--primary-container)]/60 transition-colors cursor-pointer disabled:opacity-40"
-          >
-            <Plus className="w-5 h-5" />
-          </button>
+          macFilterMode !== 'whitelist' ? (
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={onManualBlockClick}
+              aria-label="حظر MAC يدويًا"
+              className="w-10 h-10 rounded-full flex items-center justify-center text-[var(--primary)] hover:bg-[var(--primary-container)]/60 transition-colors cursor-pointer disabled:opacity-40"
+            >
+              <Plus className="w-5 h-5" />
+            </button>
+          ) : undefined
         }
       >
         <div className="relative flex items-center">
@@ -178,7 +323,7 @@ export function DevicesDnsTab({
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="ابحث بالاسم أو IP أو MAC"
+            placeholder="ابحث بالاسم أو الشركة أو IP أو MAC"
             className="w-full h-12 rounded-[14px] bg-transparent border border-[var(--outline-variant)] focus:border-[var(--primary)] pr-10 pl-10 text-[13.5px] text-[var(--on-surface)] placeholder:text-[var(--on-surface-variant)]/60 outline-none"
           />
           {searchQuery && (
@@ -194,31 +339,36 @@ export function DevicesDnsTab({
         </div>
 
         <div className="flex flex-wrap gap-2 mt-2.5">
-          {[DeviceFilter.ALL, DeviceFilter.ONLINE, DeviceFilter.BLOCKED].map(
-            (filter) => {
-              const count =
-                filter === DeviceFilter.ALL
-                  ? allDevices.length
-                  : filter === DeviceFilter.ONLINE
-                    ? onlineCount
+          {[
+            DeviceFilter.ALL,
+            DeviceFilter.ONLINE,
+            DeviceFilter.UNTRUSTED,
+            DeviceFilter.BLOCKED,
+          ].map((filter) => {
+            const count =
+              filter === DeviceFilter.ALL
+                ? allDevices.length
+                : filter === DeviceFilter.ONLINE
+                  ? onlineCount
+                  : filter === DeviceFilter.UNTRUSTED
+                    ? untrustedCount
                     : blockedCount;
-              const selected = deviceFilter === filter;
-              return (
-                <button
-                  key={filter}
-                  type="button"
-                  onClick={() => setDeviceFilter(filter)}
-                  className={`px-3.5 py-1.5 rounded-[12px] text-[12.5px] font-semibold border transition-colors cursor-pointer ${
-                    selected
-                      ? 'bg-[var(--primary-container)] text-[var(--on-primary-container)] border-[var(--primary)]'
-                      : 'bg-transparent text-[var(--on-surface)] border-[var(--outline-variant)] hover:bg-[var(--surface-container-high)]'
-                  }`}
-                >
-                  {FILTER_LABELS[filter]} ({count})
-                </button>
-              );
-            },
-          )}
+            const selected = deviceFilter === filter;
+            return (
+              <button
+                key={filter}
+                type="button"
+                onClick={() => setDeviceFilter(filter)}
+                className={`px-3.5 py-1.5 rounded-[12px] text-[12.5px] font-semibold border transition-colors cursor-pointer ${
+                  selected
+                    ? 'bg-[var(--primary-container)] text-[var(--on-primary-container)] border-[var(--primary)]'
+                    : 'bg-transparent text-[var(--on-surface)] border-[var(--outline-variant)] hover:bg-[var(--surface-container-high)]'
+                }`}
+              >
+                {FILTER_LABELS[filter]} ({count})
+              </button>
+            );
+          })}
         </div>
       </ElevatedSectionCard>
 
@@ -236,186 +386,61 @@ export function DevicesDnsTab({
       ) : (
         <div className="space-y-3">
           {filteredDevices.map((device) => {
-            const alias =
-              deviceAliases[NetworkValidators.normalizeMac(device.macAddress)];
+            const norm = NetworkValidators.normalizeMac(device.macAddress);
+            const alias = deviceAliases[norm];
+            const vendorInfo = lookupMacVendor(device.macAddress);
+            const category =
+              deviceCategories[norm] ??
+              inferDeviceCategory(
+                alias ?? device.name,
+                device.connectionType,
+                device.macAddress,
+              );
+            const isTrusted = trustedSet.has(norm);
+            const isNew = !isTrusted && newSet.has(norm) && !device.isBlocked;
+            const isWhitelisted =
+              macFilterMode === 'whitelist' && allowedMacMap.has(norm);
+            const whitelistViewName = allowedMacMap.get(norm);
+
             return (
               <DeviceCard
                 key={device.macAddress}
                 device={device}
                 alias={alias}
+                vendor={vendorInfo.vendor}
+                isRandomizedMac={vendorInfo.isRandomized}
+                category={category}
+                isTrusted={isTrusted}
+                isNew={isNew}
+                macFilterMode={macFilterMode}
+                isWhitelisted={isWhitelisted}
                 hideSensitiveInfo={hideSensitiveInfo}
                 isBusy={isBusy}
                 onRename={() => onRenameDevice(device)}
+                onToggleTrust={() => onToggleTrust(device)}
                 onCopyMac={async () => {
                   await NetworkDiagnostics.copyToClipboard(device.macAddress);
                   onCopiedMessage(`تم نسخ MAC: ${device.macAddress}`);
                 }}
-                onToggleBlock={() => onToggleBlock(device, !device.isBlocked)}
+                onToggleBlock={() => {
+                  if (macFilterMode === 'whitelist') {
+                    if (isWhitelisted) {
+                      onRemoveMacFilterEntry(norm, whitelistViewName || undefined);
+                    } else {
+                      onAddMacFilterEntry(norm, alias ?? device.name);
+                    }
+                  } else {
+                    onToggleBlock(device, !device.isBlocked);
+                  }
+                }}
               />
             );
           })}
         </div>
       )}
 
-      {/* DNS Presets */}
-      <ElevatedSectionCard title="إعدادات DNS السريعة" icon={Globe}>
-        <p className="text-[12px] text-[var(--on-surface-variant)] mb-3">
-          اختر مزود DNS جاهز بضغطة واحدة أو أدخل عناوين مخصصة:
-        </p>
-
-        <div className="grid grid-cols-2 gap-2">
-          {DNS_PRESETS.map((preset) => {
-            const selected = primaryDns.trim() === preset.primary;
-            return (
-              <button
-                key={preset.id}
-                type="button"
-                onClick={() => {
-                  setPrimaryDns(preset.primary);
-                  setSecondaryDns(preset.secondary);
-                }}
-                className={`rounded-[18px] p-3 text-right border transition-colors cursor-pointer ${
-                  selected
-                    ? 'bg-[var(--primary-container)] border-[var(--primary)] border-[1.5px]'
-                    : 'bg-[var(--surface-container-high)] border-[var(--card-border)] hover:opacity-90'
-                }`}
-              >
-                <div className="flex items-center justify-between gap-1.5">
-                  <span
-                    className={`text-[13px] font-bold truncate ${
-                      selected
-                        ? 'text-[var(--on-primary-container)]'
-                        : 'text-[var(--on-surface)]'
-                    }`}
-                  >
-                    {preset.name}
-                  </span>
-                  {preset.badge && (
-                    <StatusPill
-                      text={preset.badge}
-                      backgroundColor={
-                        selected
-                          ? 'color-mix(in srgb, var(--primary) 16%, transparent)'
-                          : 'var(--surface-container)'
-                      }
-                      color={
-                        selected
-                          ? 'var(--primary)'
-                          : 'var(--on-surface-variant)'
-                      }
-                    />
-                  )}
-                </div>
-                <div
-                  dir="ltr"
-                  className="font-mono-tabular text-[11px] mt-1 text-right"
-                  style={{
-                    color: selected
-                      ? 'var(--primary)'
-                      : 'var(--on-surface-variant)',
-                  }}
-                >
-                  {preset.primary}
-                </div>
-                <div
-                  className={`text-[11px] mt-1 leading-[15px] line-clamp-2 ${
-                    selected
-                      ? 'text-[var(--on-primary-container)]/85'
-                      : 'text-[var(--on-surface-variant)]'
-                  }`}
-                >
-                  {preset.description}
-                </div>
-              </button>
-            );
-          })}
-        </div>
-
-        <div className="mt-3 space-y-2.5">
-          <LtrTextField
-            value={primaryDns}
-            onChange={setPrimaryDns}
-            label="DNS الأساسي"
-            inputMode="decimal"
-            isError={!primaryValid}
-            supportingText={!primaryValid ? 'صيغة IPv4 غير صالحة' : null}
-          />
-          <LtrTextField
-            value={secondaryDns}
-            onChange={setSecondaryDns}
-            label="DNS الاحتياطي (اختياري)"
-            inputMode="decimal"
-            isError={!secondaryValid}
-            supportingText={!secondaryValid ? 'صيغة IPv4 غير صالحة' : null}
-          />
-          <button
-            type="button"
-            disabled={
-              isBusy ||
-              !primaryDns.trim() ||
-              !primaryValid ||
-              !secondaryValid
-            }
-            onClick={() => onApplyDns(primaryDns.trim(), secondaryDns.trim())}
-            className="w-full h-12 rounded-full bg-[var(--primary)] text-[var(--on-primary)] text-[14px] font-bold hover:opacity-92 transition-opacity disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
-          >
-            تطبيق إعدادات DNS
-          </button>
-        </div>
-      </ElevatedSectionCard>
-
-      {/* Ping Latency Diagnostics */}
-      <ElevatedSectionCard title="فحص الاستجابة وأسرع DNS" icon={Activity}>
-        <p className="text-[12px] text-[var(--on-surface-variant)]">
-          قياس زمن الوصول للراوتر وخوادم DNS العالمية لاختيار الأسرع لألعابك
-          وتصفحك.
-        </p>
-
-        {pingResults.length > 0 && (
-          <div className="mt-3 space-y-2.5">
-            {pingResults.map((res) => (
-              <PingResultRow key={`${res.label}-${res.host}`} result={res} />
-            ))}
-          </div>
-        )}
-
-        {fastestDnsResult?.dnsPreset &&
-          fastestDnsResult.latencyMs !== null && (
-            <button
-              type="button"
-              disabled={isBusy || isPinging}
-              onClick={() => {
-                const best = fastestDnsResult.dnsPreset!;
-                setPrimaryDns(best.primary);
-                setSecondaryDns(best.secondary);
-                onApplyDns(best.primary, best.secondary);
-              }}
-              className="mt-3 w-full h-12 rounded-full bg-[var(--primary)] text-[var(--on-primary)] text-[13.5px] font-bold hover:opacity-92 disabled:opacity-40 cursor-pointer"
-            >
-              تطبيق الأسرع: {fastestDnsResult.dnsPreset.name} (
-              {fastestDnsResult.latencyMs} ms)
-            </button>
-          )}
-
-        <button
-          type="button"
-          disabled={isPinging}
-          onClick={onRunPing}
-          className="mt-2.5 w-full h-12 rounded-full border border-[var(--outline)] text-[13.5px] font-semibold text-[var(--on-surface)] flex items-center justify-center gap-2 hover:bg-[var(--surface-container-high)] cursor-pointer disabled:opacity-60"
-        >
-          {isPinging ? (
-            <>
-              <span className="w-4 h-4 rounded-full border-2 border-[var(--surface-container-highest)] border-t-[var(--primary)] animate-spin" />
-              <span>جارٍ الفحص…</span>
-            </>
-          ) : (
-            <>
-              <Activity className="w-[18px] h-[18px]" />
-              <span>بدء فحص الاستجابة</span>
-            </>
-          )}
-        </button>
-      </ElevatedSectionCard>
+      {/* Event Timeline */}
+      <EventTimelineCard events={events} onClearEvents={onClearEvents} />
     </div>
   );
 }
@@ -423,79 +448,136 @@ export function DevicesDnsTab({
 function DeviceCard({
   device,
   alias,
+  vendor,
+  isRandomizedMac,
+  category,
+  isTrusted,
+  isNew,
+  macFilterMode,
+  isWhitelisted,
   hideSensitiveInfo,
   isBusy,
   onRename,
+  onToggleTrust,
   onCopyMac,
   onToggleBlock,
 }: {
   device: ConnectedDevice;
   alias?: string;
+  vendor: string;
+  isRandomizedMac: boolean;
+  category: DeviceCategory;
+  isTrusted: boolean;
+  isNew: boolean;
+  macFilterMode: MacFilterMode;
+  isWhitelisted: boolean;
   hideSensitiveInfo: boolean;
   isBusy: boolean;
   onRename: () => void;
+  onToggleTrust: () => void;
   onCopyMac: () => void;
   onToggleBlock: () => void;
 }) {
   const displayName = alias ?? device.name;
-  const lowerName = displayName.toLowerCase();
   const displayedMac = hideSensitiveInfo ? device.macMasked : device.macAddress;
   const displayedIp = hideSensitiveInfo ? device.ipMasked : device.ipAddress;
 
-  const DeviceIcon = device.isBlocked
-    ? Ban
-    : /phone|pixel|galaxy|iphone|android/.test(lowerName)
-      ? Smartphone
-      : /laptop|macbook|pc|desktop/.test(lowerName)
-        ? Laptop
-        : /tv|chromecast|roku/.test(lowerName)
-          ? Tv
-          : /playstation|ps5|ps4|xbox/.test(lowerName)
-            ? Gamepad2
-            : /lan/i.test(device.connectionType)
-              ? Cable
-              : /wi-fi/i.test(device.connectionType)
-                ? Wifi
-                : Smartphone;
-
-  const tint = device.isBlocked ? 'var(--error)' : 'var(--primary)';
+  const tint = device.isBlocked
+    ? 'var(--error)'
+    : isNew
+      ? 'var(--warning)'
+      : 'var(--primary)';
   const badgeBg = device.isBlocked
     ? 'var(--error-container)'
-    : 'var(--primary-container)';
+    : isNew
+      ? 'var(--warning-container)'
+      : 'var(--primary-container)';
 
   return (
     <div className="rounded-[24px] bg-[var(--surface-container)] border border-[var(--card-border)] p-3.5">
-      <div className="flex items-center gap-3">
+      <div className="flex items-start gap-3">
         <div
-          className="w-[42px] h-[42px] rounded-[12px] flex items-center justify-center shrink-0"
+          className="w-[44px] h-[44px] rounded-[13px] flex items-center justify-center shrink-0 mt-0.5"
           style={{ backgroundColor: badgeBg, color: tint }}
         >
-          <DeviceIcon className="w-[22px] h-[22px]" />
+          <CategoryIcon
+            category={category}
+            isBlocked={device.isBlocked}
+            connectionType={device.connectionType}
+          />
         </div>
         <div className="flex-1 min-w-0">
-          <div className="flex items-center gap-1.5">
-            <span
-              className="w-2 h-2 rounded-full shrink-0"
-              style={{
-                backgroundColor: device.isBlocked
-                  ? 'var(--error)'
-                  : device.isOnline
-                    ? 'var(--online-dot)'
-                    : 'var(--outline)',
-              }}
-            />
-            <span className="text-[13.5px] font-bold text-[var(--on-surface)] truncate">
-              {displayName}
-            </span>
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span
+                className="w-2 h-2 rounded-full shrink-0"
+                style={{
+                  backgroundColor: device.isBlocked
+                    ? 'var(--error)'
+                    : device.isOnline
+                      ? 'var(--online-dot)'
+                      : 'var(--outline)',
+                }}
+              />
+              <span className="text-[13.5px] font-bold text-[var(--on-surface)] truncate">
+                {displayName}
+              </span>
+            </div>
+
+            {device.isBlocked ? (
+              <StatusPill
+                text="محظور"
+                backgroundColor="var(--error-container)"
+                color="var(--on-error-container)"
+              />
+            ) : macFilterMode === 'whitelist' && isWhitelisted ? (
+              <StatusPill
+                text="مسموح بالـ MAC"
+                backgroundColor="var(--tertiary-container)"
+                color="var(--on-tertiary-container)"
+              />
+            ) : macFilterMode === 'whitelist' && !isWhitelisted ? (
+              <StatusPill
+                text="غير مضاف"
+                backgroundColor="var(--warning-container)"
+                color="var(--on-warning-container)"
+              />
+            ) : isTrusted ? (
+              <StatusPill
+                text="موثوق"
+                backgroundColor="var(--tertiary-container)"
+                color="var(--on-tertiary-container)"
+              />
+            ) : isNew ? (
+              <StatusPill
+                text="جهاز جديد"
+                backgroundColor="var(--warning-container)"
+                color="var(--on-warning-container)"
+              />
+            ) : null}
           </div>
+
           {alias && alias !== device.name && (
-            <div className="text-[11px] text-[var(--on-surface-variant)] truncate">
+            <div className="text-[11px] text-[var(--on-surface-variant)] truncate mt-0.5">
               {device.name}
             </div>
           )}
+
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11.5px] text-[var(--on-surface-variant)] mt-1">
+            <span>{DEVICE_CATEGORY_LABELS[category]}</span>
+            <span>•</span>
+            <span className="truncate">{vendor}</span>
+            {isRandomizedMac && (
+              <span className="text-[10.5px] font-semibold text-[var(--warning)] inline-flex items-center gap-0.5">
+                <AlertTriangle className="w-3 h-3" />
+                عنوان خاص
+              </span>
+            )}
+          </div>
+
           <div
             dir="ltr"
-            className="font-mono-tabular text-[12px] text-[var(--on-surface-variant)] truncate text-right mt-0.5"
+            className="font-mono-tabular text-[12px] text-[var(--on-surface-variant)] truncate text-right mt-1"
           >
             {device.connectionType} • {displayedIp}
           </div>
@@ -508,23 +590,38 @@ function DeviceCard({
         </div>
       </div>
 
-      <div className="flex items-center justify-between mt-2">
-        <div className="flex items-center">
+      <div className="flex items-center justify-between mt-2.5 pt-2 border-t border-[var(--outline-variant)]/60">
+        <div className="flex items-center gap-0.5">
           <button
             type="button"
-            aria-label="تسمية الجهاز"
-            onClick={onRename}
-            className="w-11 h-11 rounded-full flex items-center justify-center text-[var(--on-surface-variant)] hover:bg-[var(--surface-container-high)] cursor-pointer"
+            aria-label={isTrusted ? 'إزالة من الموثوقين' : 'تمييز كموثوق'}
+            title={isTrusted ? 'إزالة من الموثوقين' : 'تمييز كموثوق'}
+            onClick={onToggleTrust}
+            className={`w-10 h-10 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
+              isTrusted
+                ? 'text-[var(--tertiary)] bg-[var(--tertiary-container)]/60 hover:opacity-85'
+                : 'text-[var(--on-surface-variant)] hover:bg-[var(--surface-container-high)]'
+            }`}
           >
-            <Pencil className="w-[18px] h-[18px]" />
+            <ShieldCheck className="w-[18px] h-[18px]" />
+          </button>
+          <button
+            type="button"
+            aria-label="تسمية وتصنيف الجهاز"
+            title="تسمية وتصنيف الجهاز"
+            onClick={onRename}
+            className="w-10 h-10 rounded-full flex items-center justify-center text-[var(--on-surface-variant)] hover:bg-[var(--surface-container-high)] cursor-pointer"
+          >
+            <Pencil className="w-[17px] h-[17px]" />
           </button>
           <button
             type="button"
             aria-label="نسخ MAC"
+            title="نسخ MAC"
             onClick={onCopyMac}
-            className="w-11 h-11 rounded-full flex items-center justify-center text-[var(--on-surface-variant)] hover:bg-[var(--surface-container-high)] cursor-pointer"
+            className="w-10 h-10 rounded-full flex items-center justify-center text-[var(--on-surface-variant)] hover:bg-[var(--surface-container-high)] cursor-pointer"
           >
-            <Copy className="w-[18px] h-[18px]" />
+            <Copy className="w-[17px] h-[17px]" />
           </button>
         </div>
         <button
@@ -532,64 +629,101 @@ function DeviceCard({
           disabled={isBusy}
           onClick={onToggleBlock}
           style={{
-            borderColor: device.isBlocked ? 'var(--tertiary)' : 'var(--error)',
-            color: device.isBlocked ? 'var(--tertiary)' : 'var(--error)',
+            borderColor:
+              macFilterMode === 'whitelist'
+                ? isWhitelisted
+                  ? 'var(--warning)'
+                  : 'var(--tertiary)'
+                : device.isBlocked
+                  ? 'var(--tertiary)'
+                  : 'var(--error)',
+            color:
+              macFilterMode === 'whitelist'
+                ? isWhitelisted
+                  ? 'var(--warning)'
+                  : 'var(--tertiary)'
+                : device.isBlocked
+                  ? 'var(--tertiary)'
+                  : 'var(--error)',
           }}
-          className="px-4 py-2 rounded-full border text-[13px] font-semibold hover:opacity-85 disabled:opacity-40 cursor-pointer"
+          className="px-4 py-1.5 rounded-full border text-[12.5px] font-semibold hover:opacity-85 disabled:opacity-40 cursor-pointer"
         >
-          {device.isBlocked ? 'فك الحظر' : 'حظر الجهاز'}
+          {macFilterMode === 'whitelist'
+            ? isWhitelisted
+              ? 'إزالة السماح'
+              : 'إضافة للمسموح'
+            : device.isBlocked
+              ? 'فك الحظر'
+              : 'حظر الجهاز'}
         </button>
       </div>
     </div>
   );
 }
 
-function PingResultRow({ result }: { result: PingTargetResult }) {
-  const latency = result.latencyMs;
-  const color =
-    !result.reachable || latency === null
-      ? 'var(--error)'
-      : latency < 40
-        ? 'var(--tertiary)'
-        : latency < 120
-          ? 'var(--warning)'
-          : 'var(--error)';
-  const pct =
-    !result.reachable || latency === null
-      ? 0
-      : Math.min(100, Math.max(6, (latency / 200) * 100));
-
+function EventTimelineCard({
+  events,
+  onClearEvents,
+}: {
+  events: NetworkEvent[];
+  onClearEvents: () => void;
+}) {
   return (
-    <div className="space-y-1">
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5 min-w-0">
-          <span
-            className="w-2 h-2 rounded-full shrink-0"
-            style={{ backgroundColor: color }}
-          />
-          <span className="text-[13px] font-semibold text-[var(--on-surface)] truncate">
-            {result.label}
-          </span>
-          <span
-            dir="ltr"
-            className="font-mono-tabular text-[11px] text-[var(--on-surface-variant)] truncate"
+    <ElevatedSectionCard
+      title={`سجل أحداث الشبكة (${events.length})`}
+      icon={Clock}
+      trailing={
+        events.length > 0 ? (
+          <button
+            type="button"
+            onClick={onClearEvents}
+            className="px-2.5 py-1 rounded-full text-[12px] font-semibold text-[var(--error)] hover:bg-[var(--error-container)]/50 inline-flex items-center gap-1 cursor-pointer"
           >
-            ({result.host})
-          </span>
+            <Trash2 className="w-3.5 h-3.5" />
+            <span>مسح السجل</span>
+          </button>
+        ) : undefined
+      }
+    >
+      {events.length === 0 ? (
+        <p className="text-[12.5px] text-[var(--on-surface-variant)] py-2">
+          لا توجد أحداث مسجلة بعد. سيتم تسجيل دخول أو خروج الأجهزة، تغيير IP،
+          وتحديثات الواي فاي وDNS تلقائيًا هنا.
+        </p>
+      ) : (
+        <div className="space-y-2.5 max-h-[360px] overflow-y-auto pl-1">
+          {events.map((ev) => {
+            const dotColor = eventAccentColor(ev.kind);
+            return (
+              <div
+                key={ev.id}
+                className="flex items-start gap-2.5 pb-2.5 border-b border-[var(--outline-variant)]/50 last:border-b-0 last:pb-0"
+              >
+                <span
+                  className="w-2.5 h-2.5 rounded-full mt-1.5 shrink-0"
+                  style={{ backgroundColor: dotColor }}
+                />
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[13px] font-bold text-[var(--on-surface)] truncate">
+                      {ev.title}
+                    </span>
+                    <span
+                      dir="ltr"
+                      className="font-mono-tabular text-[11px] text-[var(--on-surface-variant)] shrink-0"
+                    >
+                      {formatTimeShort(ev.timestampMs)}
+                    </span>
+                  </div>
+                  <div className="text-[12px] text-[var(--on-surface-variant)] mt-0.5 leading-[17px]">
+                    {ev.detail}
+                  </div>
+                </div>
+              </div>
+            );
+          })}
         </div>
-        <StatusPill
-          text={result.reachable && latency !== null ? `${latency} ms` : 'غير متاح'}
-          backgroundColor={`color-mix(in srgb, ${color} 14%, transparent)`}
-          color={color}
-          monospace={result.reachable}
-        />
-      </div>
-      <div className="w-full h-1.5 rounded-full bg-[var(--surface-container-highest)] overflow-hidden">
-        <div
-          className="h-full rounded-full transition-all duration-300"
-          style={{ width: `${pct}%`, backgroundColor: color }}
-        />
-      </div>
-    </div>
+      )}
+    </ElevatedSectionCard>
   );
 }

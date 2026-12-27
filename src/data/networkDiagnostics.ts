@@ -1,8 +1,4 @@
-import {
-  DEFAULT_GATEWAY_IP,
-  DNS_PRESETS,
-  DnsPreset,
-} from './routerModels';
+import { DNS_PRESETS, DnsPreset, NextDnsTestResult } from './routerModels';
 
 export interface PingTargetResult {
   label: string;
@@ -12,27 +8,77 @@ export interface PingTargetResult {
   dnsPreset: DnsPreset | null;
 }
 
-async function measureHttpLatency(
-  url: string,
-  timeoutMs: number,
-): Promise<number | null> {
-  const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
-  const start = performance.now();
-  try {
-    await fetch(url, {
-      method: 'GET',
-      mode: 'no-cors',
-      cache: 'no-store',
-      signal: controller.signal,
-    });
-    const elapsed = Math.round(performance.now() - start);
-    return Math.max(1, elapsed);
-  } catch {
-    return null;
-  } finally {
-    window.clearTimeout(timer);
-  }
+export interface DnsLookupResult {
+  domain: string;
+  recordType: string;
+  latencyMs: number;
+  records: string[];
+}
+
+export interface PortScanEntry {
+  port: number;
+  service: string;
+  risk: 'high' | 'medium' | 'low';
+  note: string;
+  open: boolean;
+  latencyMs: number | null;
+}
+
+export interface PortScanResult {
+  targetIp: string;
+  scannedAtMs: number;
+  openCount: number;
+  ports: PortScanEntry[];
+}
+
+export interface PublicIpInfo {
+  ip: string;
+  isp: string;
+  city: string;
+  country: string;
+  asn: string;
+}
+
+export interface SpeedTestResult {
+  downloadMbps: number;
+  pingMs: number;
+  jitterMs: number;
+  bytesTested: number;
+  completedAtMs: number;
+}
+
+export interface SinglePingResult {
+  target: string;
+  latencyMs: number | null;
+  reachable: boolean;
+  timestampMs: number;
+}
+
+export interface TracerouteHop {
+  hop: number;
+  host: string;
+  latencyMs: number | null;
+  timeout: boolean;
+}
+
+export interface TracerouteResult {
+  target: string;
+  resolvedIp: string;
+  completedAtMs: number;
+  hops: TracerouteHop[];
+}
+
+export interface SecurityAuditCheck {
+  id: string;
+  label: string;
+  detail: string;
+  status: 'pass' | 'warn' | 'fail';
+}
+
+export interface SecurityAuditReport {
+  score: number;
+  grade: string;
+  checks: SecurityAuditCheck[];
 }
 
 export const NetworkDiagnostics = {
@@ -60,54 +106,203 @@ export const NetworkDiagnostics = {
     }
   },
 
-  async measureLatencies(
+  async measureLatencies(gatewayIp: string): Promise<PingTargetResult[]> {
+    const resp = await fetch('/api/diagnostics/ping', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ gatewayIp }),
+    });
+    if (!resp.ok) {
+      throw new Error('تعذر تشغيل فحص الاستجابة.');
+    }
+    const data = (await resp.json()) as {
+      results: Array<{
+        label: string;
+        host: string;
+        latencyMs: number | null;
+        reachable: boolean;
+        presetId: string | null;
+      }>;
+    };
+    const presetById = new Map(DNS_PRESETS.map((p) => [p.id, p]));
+    return data.results.map((r) => ({
+      label: r.label,
+      host: r.host,
+      latencyMs: r.latencyMs,
+      reachable: r.reachable,
+      dnsPreset: r.presetId ? (presetById.get(r.presetId) ?? null) : null,
+    }));
+  },
+
+  async dnsLookup(
+    domain: string,
+    recordType: string,
+  ): Promise<DnsLookupResult> {
+    const resp = await fetch('/api/diagnostics/dns-lookup', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ domain, recordType }),
+    });
+    const data = (await resp.json()) as DnsLookupResult & { error?: string };
+    if (!resp.ok) {
+      throw new Error(data.error || 'تعذر تنفيذ استعلام DNS.');
+    }
+    return data;
+  },
+
+  async scanPorts(
     gatewayIp: string,
-    timeoutMs = 2500,
-  ): Promise<PingTargetResult[]> {
-    const routerHost = gatewayIp.trim() || DEFAULT_GATEWAY_IP;
-    const dnsByPrimary = new Map<string, DnsPreset>(
-      DNS_PRESETS.map((p) => [p.primary, p]),
+    targetIp?: string,
+  ): Promise<PortScanResult> {
+    const resp = await fetch('/api/diagnostics/port-scan', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ gatewayIp, targetIp: targetIp || gatewayIp }),
+    });
+    const data = (await resp.json()) as PortScanResult & { error?: string };
+    if (!resp.ok) {
+      throw new Error(data.error || 'تعذر تنفيذ فحص المنافذ.');
+    }
+    return data;
+  },
+
+  async fetchPublicIp(): Promise<PublicIpInfo> {
+    const resp = await fetch('/api/diagnostics/public-ip');
+    const data = (await resp.json()) as PublicIpInfo & { error?: string };
+    if (!resp.ok) {
+      throw new Error(data.error || 'تعذر جلب معلومات الاتصال الخارجي.');
+    }
+    return data;
+  },
+
+  async singlePing(target: string): Promise<SinglePingResult> {
+    const resp = await fetch('/api/diagnostics/single-ping', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ target }),
+    });
+    const data = (await resp.json()) as SinglePingResult & { error?: string };
+    if (!resp.ok) {
+      throw new Error(data.error || 'تعذر إرسال نبضة الفحص.');
+    }
+    return data;
+  },
+
+  async traceroute(target: string): Promise<TracerouteResult> {
+    const resp = await fetch('/api/diagnostics/traceroute', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ target }),
+    });
+    const data = (await resp.json()) as TracerouteResult & { error?: string };
+    if (!resp.ok) {
+      throw new Error(data.error || 'تعذر تتبع المسار.');
+    }
+    return data;
+  },
+
+  buildWhatsAppShareUrl(reportText: string): string {
+    return `https://wa.me/?text=${encodeURIComponent(reportText)}`;
+  },
+
+  async linkNextDnsIp(
+    profileId: string,
+    token: string,
+  ): Promise<{ ok: true; linkedIp: string; updatedAtMs: number }> {
+    const resp = await fetch('/api/nextdns/link-ip', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ profileId, token }),
+    });
+    const data = (await resp.json()) as {
+      ok?: boolean;
+      linkedIp?: string;
+      updatedAtMs?: number;
+      error?: string;
+    };
+    if (!resp.ok || !data.ok) {
+      throw new Error(data.error || 'تعذر تحديث Linked IP في NextDNS.');
+    }
+    return {
+      ok: true,
+      linkedIp: data.linkedIp || 'تم التحديث',
+      updatedAtMs: data.updatedAtMs || Date.now(),
+    };
+  },
+
+  async testNextDnsClient(): Promise<NextDnsTestResult> {
+    const resp = await fetch('https://test.nextdns.io/', {
+      cache: 'no-store',
+      headers: { Accept: 'application/json' },
+    });
+    if (!resp.ok) {
+      throw new Error('تعذر الوصول إلى خادم فحص NextDNS.');
+    }
+    return (await resp.json()) as NextDnsTestResult;
+  },
+
+  async runSpeedTest(
+    onProgress: (phase: string, pct: number, currentMbps: number) => void,
+    signal?: AbortSignal,
+  ): Promise<SpeedTestResult> {
+    // 1. Ping & Jitter probes (4 small requests)
+    onProgress('قياس Ping وJitter…', 10, 0);
+    const pingSamples: number[] = [];
+    for (let i = 0; i < 4; i++) {
+      const t0 = performance.now();
+      await fetch(`https://speed.cloudflare.com/__down?bytes=1000&r=${Date.now()}-${i}`, {
+        cache: 'no-store',
+        signal,
+      });
+      pingSamples.push(Math.max(1, performance.now() - t0));
+      onProgress('قياس Ping وJitter…', 10 + (i + 1) * 5, 0);
+    }
+
+    const pingMs = Math.round(Math.min(...pingSamples));
+    let jitterSum = 0;
+    for (let i = 1; i < pingSamples.length; i++) {
+      jitterSum += Math.abs(pingSamples[i] - pingSamples[i - 1]);
+    }
+    const jitterMs = Math.round(
+      pingSamples.length > 1 ? jitterSum / (pingSamples.length - 1) : 0,
     );
 
-    const targets: Array<{ label: string; host: string; probeUrl: string }> = [
-      {
-        label: 'الراوتر',
-        host: routerHost,
-        probeUrl: `http://${routerHost}/`,
-      },
-      {
-        label: 'Cloudflare',
-        host: '1.1.1.1',
-        probeUrl: 'https://1.1.1.1/cdn-cgi/trace',
-      },
-      {
-        label: 'Google DNS',
-        host: '8.8.8.8',
-        probeUrl: 'https://dns.google/resolve?name=example.com&type=A',
-      },
-      {
-        label: 'AdGuard DNS',
-        host: '94.140.14.14',
-        probeUrl: 'https://dns.adguard-dns.com/dns-query',
-      },
-      {
-        label: 'Quad9',
-        host: '9.9.9.9',
-        probeUrl: 'https://dns.quad9.net/dns-query',
-      },
-    ];
+    // 2. Download throughput (two sequential chunks: 2 MB then 6 MB)
+    const stages = [2_000_000, 6_000_000];
+    let totalBytes = 0;
+    let totalSeconds = 0;
+    let lastMbps = 0;
 
-    return Promise.all(
-      targets.map(async (target) => {
-        const latency = await measureHttpLatency(target.probeUrl, timeoutMs);
-        return {
-          label: target.label,
-          host: target.host,
-          latencyMs: latency,
-          reachable: latency !== null,
-          dnsPreset: dnsByPrimary.get(target.host) ?? null,
-        };
-      }),
+    for (let s = 0; s < stages.length; s++) {
+      const size = stages[s];
+      onProgress('قياس سرعة التنزيل…', 35 + s * 30, lastMbps);
+      const start = performance.now();
+      const resp = await fetch(
+        `https://speed.cloudflare.com/__down?bytes=${size}&r=${Date.now()}-${s}`,
+        { cache: 'no-store', signal },
+      );
+      if (!resp.ok) {
+        throw new Error('تعذر الوصول لخادم اختبار السرعة.');
+      }
+      const buf = await resp.arrayBuffer();
+      const elapsedSec = Math.max(0.05, (performance.now() - start) / 1000);
+      totalBytes += buf.byteLength;
+      totalSeconds += elapsedSec;
+      lastMbps = Number(((buf.byteLength * 8) / elapsedSec / 1_000_000).toFixed(1));
+      onProgress('قياس سرعة التنزيل…', 65 + s * 30, lastMbps);
+    }
+
+    const avgMbps = Number(
+      ((totalBytes * 8) / Math.max(0.05, totalSeconds) / 1_000_000).toFixed(1),
     );
+    onProgress('اكتمل الاختبار', 100, avgMbps);
+
+    return {
+      downloadMbps: avgMbps,
+      pingMs,
+      jitterMs,
+      bytesTested: totalBytes,
+      completedAtMs: Date.now(),
+    };
   },
 };

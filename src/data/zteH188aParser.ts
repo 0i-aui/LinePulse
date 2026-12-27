@@ -1,9 +1,15 @@
 import {
   ConnectedDevice,
   DslInfo,
+  GuestWifiSettings,
+  MacFilterEntry,
+  MacFilterMode,
+  MacFilterState,
   NetworkValidators,
   RouterStatus,
+  StaticDhcpLease,
   WifiSettings,
+  WifiStandard24g,
 } from './routerModels';
 
 export type LoginResult =
@@ -246,7 +252,15 @@ export const ZteH188aParser = {
     const firmware =
       params['SoftwareVer'] ||
       params['SoftwareVersion'] ||
-      'H188A V2.1.1P9N3_VDF';
+      '--';
+    const hardwareVersion =
+      params['HardwareVer'] ||
+      params['HardwareVersion'] ||
+      '--';
+    const bootVersion =
+      params['BootVer'] ||
+      params['BootVersion'] ||
+      '--';
     const uptimeRaw = params['PowerOnTime'] ?? params['UpTime'];
     const uptimeSec = uptimeRaw ? Number(uptimeRaw) : NaN;
     const uptime = Number.isFinite(uptimeSec)
@@ -262,6 +276,8 @@ export const ZteH188aParser = {
     return {
       model,
       firmware,
+      hardwareVersion,
+      bootVersion,
       connectionState: `متصل (${gatewayIp})`,
       uptime,
       serialNumber: serial,
@@ -368,8 +384,20 @@ export const ZteH188aParser = {
       100;
     const hidden =
       (primary['ESSIDHideEnable'] ?? primary['Hidden'] ?? '0') === '1';
-    const rawRateLimit = parseInt(primary['RateLimit'] ?? '0', 10);
-    const speedLimit = rawRateLimit > 0 ? rawRateLimit : null;
+    const rawStandard = (primary['Standard'] ?? '').trim().toLowerCase();
+    const standardFieldSupported = primary['Standard'] !== undefined;
+    let wifiStandard24g: WifiStandard24g = 'b,g,n';
+    if (rawStandard === 'b' || rawStandard === '802.11b') {
+      wifiStandard24g = 'b';
+    } else if (
+      rawStandard === 'g,n' ||
+      rawStandard === 'g/n' ||
+      rawStandard === '802.11g/n'
+    ) {
+      wifiStandard24g = 'g,n';
+    } else if (rawStandard.includes('b') && rawStandard.includes('g')) {
+      wifiStandard24g = 'b,g,n';
+    }
     const ssid5g = secondary?.['ESSID'] ?? secondary?.['SSID'] ?? null;
     const enabled5g = secondary?.['Enable'] === '1';
     const rawChannel5g = secondary?.['Channel']?.trim();
@@ -378,12 +406,37 @@ export const ZteH188aParser = {
     const hidden5g =
       (secondary?.['ESSIDHideEnable'] ?? secondary?.['Hidden'] ?? '0') === '1';
 
+    const guestInst = instances.find((inst) => {
+      if (inst === primary || inst === secondary) return false;
+      const vn = (inst['ViewName'] ?? '').toUpperCase();
+      return (
+        vn.endsWith('WLAN2') ||
+        vn.endsWith('WLAN3') ||
+        vn.includes('GUEST')
+      );
+    });
+    const guest: GuestWifiSettings | null = guestInst
+      ? {
+          ssid: guestInst['ESSID'] || guestInst['SSID'] || 'Guest-WiFi',
+          enabled: (guestInst['Enable'] ?? '0') === '1',
+          maxDevices:
+            parseInt(
+              guestInst['MaxUserNum'] ?? guestInst['MaxAssociations'] ?? '8',
+              10,
+            ) || 8,
+          hidden:
+            (guestInst['ESSIDHideEnable'] ?? guestInst['Hidden'] ?? '0') === '1',
+          viewName: guestInst['ViewName'] ?? null,
+        }
+      : null;
+
     return {
       ssid,
       band: secondary ? '2.4 GHz + 5 GHz' : '2.4 GHz',
       maxDevices: maxUsers,
       signalPercent: Math.min(100, Math.max(0, txPower)),
-      speedLimitMbps: speedLimit,
+      wifiStandard24g,
+      standardFieldSupported,
       enabled,
       channel,
       hidden,
@@ -393,16 +446,124 @@ export const ZteH188aParser = {
       hidden5g,
       viewName24g: primary['ViewName'] ?? null,
       viewName5g: secondary?.['ViewName'] ?? null,
+      guest,
     };
   },
 
-  parseBlockedMacs(xml: string): Set<string> {
+  parseMacFilter(macFilterXml: string, wifiXml = ''): MacFilterState {
+    const instances = ZteH188aParser.parseXmlInstances(macFilterXml);
+    const wifiInstances = wifiXml ? ZteH188aParser.parseXmlInstances(wifiXml) : [];
+    const entries: MacFilterEntry[] = [];
+    const seenMacs = new Set<string>();
+
+    let mode: MacFilterMode = 'disabled';
+    let modeDetected = false;
+    let aclViewName: string | null = null;
+    let policyField: 'ACLPolicy' | 'FilterMode' | 'Mode' | null = null;
+    let controlEnabledField = false;
+
+    const inspectPolicy = (inst: Record<string, string>) => {
+      const hasControlFlag =
+        inst['MACAddressControlEnabled'] !== undefined ||
+        inst['MacFilterEnable'] !== undefined;
+      if (hasControlFlag) {
+        controlEnabledField = true;
+      }
+
+      const rawPolicy =
+        inst['ACLPolicy'] !== undefined
+          ? { key: 'ACLPolicy' as const, val: inst['ACLPolicy'].trim() }
+          : inst['FilterMode'] !== undefined
+            ? { key: 'FilterMode' as const, val: inst['FilterMode'].trim() }
+            : inst['Mode'] !== undefined
+              ? { key: 'Mode' as const, val: inst['Mode'].trim() }
+              : null;
+
+      if (rawPolicy) {
+        const lower = rawPolicy.val.toLowerCase();
+        policyField = policyField ?? rawPolicy.key;
+        if (!aclViewName && (inst['ViewName'] || inst['_InstID'])) {
+          aclViewName = inst['ViewName'] ?? inst['_InstID'] ?? null;
+        }
+        if (lower === '2' || lower.includes('white') || lower.includes('allow') || lower.includes('permit')) {
+          mode = 'whitelist';
+          modeDetected = true;
+        } else if (lower === '1' || lower.includes('black') || lower.includes('deny') || lower.includes('ban')) {
+          mode = 'blacklist';
+          modeDetected = true;
+        } else if (lower === '0' || lower.includes('disable') || lower === 'none') {
+          mode = 'disabled';
+          modeDetected = true;
+        }
+      }
+
+      if (hasControlFlag) {
+        const ctrl = (
+          inst['MACAddressControlEnabled'] ??
+          inst['MacFilterEnable'] ??
+          ''
+        ).trim();
+        if (ctrl === '0' && modeDetected) {
+          mode = 'disabled';
+        } else if (ctrl === '1' && !modeDetected) {
+          modeDetected = true;
+          mode = 'blacklist';
+        }
+      }
+    };
+
+    for (const inst of instances) {
+      inspectPolicy(inst);
+      const rawMac = (inst['MACAddress'] ?? inst['MacAddr'])?.trim();
+      if (!rawMac || !NetworkValidators.isValidMac(rawMac)) continue;
+      const norm = NetworkValidators.normalizeMac(rawMac);
+      if (seenMacs.has(norm)) continue;
+      seenMacs.add(norm);
+      entries.push({
+        viewName: (inst['ViewName'] ?? inst['_InstID'] ?? '').trim(),
+        macAddress: norm,
+        enabled: inst['Enable'] !== '0',
+        name: (inst['HostName'] ?? inst['Name'] ?? inst['Description'] ?? '').trim(),
+        wlanRef: (inst['WlanViewName'] ?? inst['Interface'] ?? inst['SSID'] ?? '').trim(),
+      });
+    }
+
+    if (!modeDetected) {
+      for (const wInst of wifiInstances) {
+        if (
+          wInst['ACLPolicy'] !== undefined ||
+          wInst['MACAddressControlEnabled'] !== undefined
+        ) {
+          inspectPolicy(wInst);
+          if (modeDetected) break;
+        }
+      }
+    }
+
+    if (!modeDetected && entries.some((e) => e.enabled)) {
+      mode = 'blacklist';
+    }
+
+    return {
+      mode,
+      modeDetected,
+      entries,
+      aclViewName,
+      policyField,
+      controlEnabledField,
+    };
+  },
+
+  parseBlockedMacs(macFilterXml: string, wifiXml = ''): Set<string> {
+    const state = ZteH188aParser.parseMacFilter(macFilterXml, wifiXml);
     const set = new Set<string>();
-    for (const inst of ZteH188aParser.parseXmlInstances(xml)) {
-      if (inst['Enable'] === '0') continue;
-      const raw = (inst['MACAddress'] ?? inst['MacAddr'])?.trim();
-      if (raw) {
-        set.add(NetworkValidators.normalizeMac(raw));
+    if (state.mode !== 'blacklist') {
+      // In whitelist or disabled mode, MAC filter entries are NOT blocked devices.
+      return set;
+    }
+    for (const entry of state.entries) {
+      if (entry.enabled) {
+        set.add(entry.macAddress);
       }
     }
     return set;
@@ -489,6 +650,26 @@ export const ZteH188aParser = {
 
   parseDnsViewName(xml: string): string | null {
     return ZteH188aParser.parseXmlInstances(xml)[0]?.['ViewName'] ?? null;
+  },
+
+  parseStaticDhcpLeases(xml: string): StaticDhcpLease[] {
+    const leases: StaticDhcpLease[] = [];
+    for (const inst of ZteH188aParser.parseXmlInstances(xml)) {
+      const mac = (inst['MACAddress'] ?? inst['Chaddr'] ?? inst['MacAddr'])?.trim();
+      const ip = (inst['IPAddress'] ?? inst['Yiaddr'] ?? inst['IpAddr'])?.trim();
+      if (!mac || !ip) continue;
+      if (!NetworkValidators.isValidMac(mac) || !NetworkValidators.isValidIpv4(ip)) {
+        continue;
+      }
+      leases.push({
+        viewName: inst['ViewName'] ?? inst['_InstID'] ?? '',
+        macAddress: NetworkValidators.normalizeMac(mac),
+        ipAddress: ip,
+        hostName: (inst['HostName'] ?? inst['Name'] ?? '').trim(),
+        enabled: (inst['Enable'] ?? '1') !== '0',
+      });
+    }
+    return leases;
   },
 
   parseWanViewName(xml: string): string | null {
