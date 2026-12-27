@@ -2,12 +2,17 @@ package com.ahmedsameh.routerh188a.data
 
 import java.security.MessageDigest
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Pure Kotlin parsers and helpers for ZTE ZXHN H188A (V2.1.1P9N3_VDF)
  * Lua httpd XML/HTML responses.
  */
 object ZteH188aParser {
+
+    private val xmlTagRegexCache = ConcurrentHashMap<String, Regex>()
+    private val xmlEntityRegex = Regex("""&(amp|lt|gt|quot|apos|#x[0-9A-Fa-f]+|#[0-9]+);""")
+    private val wifiQrSpecialRegex = Regex("""([\\;,:"])""")
 
     private val paraPairRegex = Regex(
         """<ParaName>\s*([^<]+?)\s*</ParaName>\s*<ParaValue>\s*([^<]*?)\s*</ParaValue>""",
@@ -58,7 +63,9 @@ object ZteH188aParser {
     }
 
     private fun extractXmlTag(xml: String, tag: String): String? {
-        val regex = Regex("""<$tag>\s*([^<]*?)\s*</$tag>""", RegexOption.IGNORE_CASE)
+        val regex = xmlTagRegexCache.getOrPut(tag.lowercase(Locale.US)) {
+            Regex("""<${Regex.escape(tag)}>\s*([^<]*?)\s*</${Regex.escape(tag)}>""", RegexOption.IGNORE_CASE)
+        }
         return regex.find(xml)?.groupValues?.get(1)?.trim()
     }
 
@@ -377,16 +384,16 @@ object ZteH188aParser {
 
     fun parseUsageRxTxMb(xml: String): Pair<Int, Int> {
         val params = parseFlatParams(xml)
-        val rx = params["BytesReceived"]?.toLongOrNull() ?: 0L
-        val tx = params["BytesSent"]?.toLongOrNull() ?: 0L
-        val rxMb = (rx / (1024L * 1024L)).toInt().coerceAtLeast(0)
-        val txMb = (tx / (1024L * 1024L)).toInt().coerceAtLeast(0)
+        val rx = params["BytesReceived"]?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+        val tx = params["BytesSent"]?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+        val rxMb = (rx / (1024L * 1024L)).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
+        val txMb = (tx / (1024L * 1024L)).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
         return rxMb to txMb
     }
 
     fun parseUsageTodayMb(xml: String): Int {
         val (rxMb, txMb) = parseUsageRxTxMb(xml)
-        return (rxMb + txMb).coerceAtLeast(0)
+        return (rxMb.toLong() + txMb.toLong()).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
     }
 
     fun formatUptime(totalSeconds: Long): String {
@@ -423,6 +430,7 @@ object ZteH188aParser {
         val trimmed = raw?.trim().orEmpty()
         if (trimmed.isEmpty()) return 0.0
         val value = trimmed.toDoubleOrNull() ?: return 0.0
+        if (!value.isFinite() || value <= 0.0) return 0.0
         // ZTE reports integer tenths of dB (e.g. 55 -> 5.5 dB, 145 -> 14.5 dB)
         return if (!trimmed.contains('.') && value >= 25.0) value / 10.0 else value
     }
@@ -435,18 +443,37 @@ object ZteH188aParser {
     private fun round1(value: Double): Double =
         kotlin.math.round(value * 10.0) / 10.0
 
-    private fun decodeXmlEntities(value: String): String = value
-        .replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&apos;", "'")
-        .replace(Regex("&#x([0-9A-Fa-f]+);")) { match ->
-            match.groupValues[1].toIntOrNull(16)?.let { codePoint -> codePoint.toChar().toString() }
-                ?: match.value
+    /**
+     * Escapes special characters per the Wi-Fi QR code specification (`WIFI:T:WPA;S:...;P:...;;`).
+     */
+    fun escapeWifiQrField(value: String): String =
+        wifiQrSpecialRegex.replace(value) { "\\${it.groupValues[1]}" }
+
+    /**
+     * Single-pass XML entity decoder preventing double-unescaping (e.g. `&amp;lt;` stays `&lt;`).
+     */
+    private fun decodeXmlEntities(value: String): String {
+        if (!value.contains('&')) return value
+        return xmlEntityRegex.replace(value) { match ->
+            when (val token = match.groupValues[1]) {
+                "amp" -> "&"
+                "lt" -> "<"
+                "gt" -> ">"
+                "quot" -> "\""
+                "apos" -> "'"
+                else -> {
+                    val codePoint = if (token.startsWith("#x", ignoreCase = true)) {
+                        token.substring(2).toIntOrNull(16)
+                    } else {
+                        token.substring(1).toIntOrNull(10)
+                    }
+                    if (codePoint != null && Character.isValidCodePoint(codePoint) && codePoint > 0) {
+                        String(Character.toChars(codePoint))
+                    } else {
+                        match.value
+                    }
+                }
+            }
         }
-        .replace(Regex("&#([0-9]+);")) { match ->
-            match.groupValues[1].toIntOrNull()?.let { codePoint -> codePoint.toChar().toString() }
-                ?: match.value
-        }
+    }
 }

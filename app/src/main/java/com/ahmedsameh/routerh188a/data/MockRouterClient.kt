@@ -102,7 +102,11 @@ class MockRouterClient : RouterClient {
         if (update.password5g != null && update.password5g.isNotEmpty() && !NetworkValidators.isValidWifiPassword(update.password5g)) {
             return@withLock Result.failure(IllegalArgumentException("كلمة سر شبكة 5G يجب أن تكون بين 8 و63 حرفًا."))
         }
-        val cleanSsid5g = update.ssid5g?.trim()?.takeIf { it.isNotEmpty() } ?: state.wifi.ssid5g
+        val cleanSsid5g = update.ssid5g?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanSsid5g != null && !NetworkValidators.isValidSsid(cleanSsid5g)) {
+            return@withLock Result.failure(IllegalArgumentException("اسم شبكة 5G يجب أن يكون بين 1 و32 بايت UTF-8."))
+        }
+        val effectiveSsid5g = cleanSsid5g ?: state.wifi.ssid5g
         state = state.copy(
             wifi = state.wifi.copy(
                 ssid = cleanSsid,
@@ -112,7 +116,7 @@ class MockRouterClient : RouterClient {
                 signalPercent = update.signalPercent.coerceIn(20, 100),
                 channel = update.channel,
                 hidden = update.hidden,
-                ssid5g = cleanSsid5g,
+                ssid5g = effectiveSsid5g,
                 enabled5g = update.enabled5g,
                 channel5g = update.channel5g,
                 hidden5g = update.hidden5g,
