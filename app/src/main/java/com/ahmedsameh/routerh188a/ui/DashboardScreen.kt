@@ -1716,8 +1716,8 @@ private fun SettingsTab(
     var passwordInput by remember { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(false) }
 
-    val gatewayValid = NetworkValidators.isValidIpv4(gatewayIp)
-    val gatewayPresets = listOf("192.168.1.1", "192.168.0.1", "192.168.1.254")
+    val gatewayValid = RouterConnectionSettings.isSupportedGatewayIp(gatewayIp)
+    val gatewayPresets = RouterConnectionSettings.SUPPORTED_GATEWAY_IPS
 
     LazyColumn(
         state = listState,
@@ -1764,6 +1764,12 @@ private fun SettingsTab(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 if (!useDemoMode) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "لأسباب أمنية، الاتصال HTTP المحلي متاح فقط للعناوين الظاهرة أدناه.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                     Spacer(Modifier.height(6.dp))
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         gatewayPresets.forEach { presetIp ->

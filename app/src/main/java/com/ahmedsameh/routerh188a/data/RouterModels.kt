@@ -250,6 +250,20 @@ data class RouterConnectionSettings(
     companion object {
         const val DEFAULT_GATEWAY_IP = "192.168.1.1"
         const val DEFAULT_USERNAME = "vodafone"
+
+        /** Addresses allowed by network_security_config.xml for local HTTP. */
+        val SUPPORTED_GATEWAY_IPS: List<String> = listOf(
+            "192.168.1.1",
+            "192.168.0.1",
+            "192.168.1.254",
+            "192.168.2.1",
+            "192.168.8.1",
+            "192.168.100.1",
+            "10.0.0.1",
+        )
+
+        fun isSupportedGatewayIp(ip: String): Boolean =
+            NetworkValidators.isValidIpv4(ip) && SUPPORTED_GATEWAY_IPS.contains(ip.trim())
     }
 }
 
