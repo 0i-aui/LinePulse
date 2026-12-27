@@ -1,9 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { QRCodeSVG } from 'qrcode.react';
 import {
   Copy,
   Eye,
   EyeOff,
   Gauge,
+  QrCode,
   Radio,
   Save,
   Share2,
@@ -12,8 +14,12 @@ import {
   Wifi,
 } from 'lucide-react';
 import {
+  GuestWifiUpdate,
   NetworkValidators,
   RouterSnapshot,
+  WIFI_STANDARD_OPTIONS,
+  WifiScheduleConfig,
+  WifiStandard24g,
   WifiUpdate,
 } from '../../data/routerModels';
 import { ZteH188aParser } from '../../data/zteH188aParser';
@@ -25,8 +31,12 @@ import {
   StatusPill,
   SwitchToggle,
 } from '../RouterComponents';
+import {
+  GuestWifiCard,
+  StaticDhcpCard,
+  WifiScheduleCard,
+} from './WifiAdvancedCards';
 
-const SPEED_OPTIONS: Array<number | null> = [null, 2, 5, 10, 15, 25];
 const CHANNEL_24G_OPTIONS = [
   'Auto',
   ...Array.from({ length: 13 }, (_, i) => String(i + 1)),
@@ -53,18 +63,37 @@ function nearestPower(percent: number): number {
 
 interface WifiTabProps {
   snapshot: RouterSnapshot | null;
+  wifiSchedule: WifiScheduleConfig;
   isBusy: boolean;
   saveSuccessCount: number;
   onCopiedMessage: (msg: string) => void;
   onSaveWifi: (update: WifiUpdate) => void;
+  onSaveGuestWifi: (update: GuestWifiUpdate) => void;
+  onSaveWifiSchedule: (schedule: WifiScheduleConfig) => void;
+  onSetWifiPowerNow: (enabled: boolean) => void;
+  onAddStaticDhcpLease: (
+    mac: string,
+    ip: string,
+    hostName: string,
+    viewName?: string,
+  ) => void;
+  onDeleteStaticDhcpLease: (viewName: string) => void;
+  onOpenSettings: () => void;
 }
 
 export function WifiTab({
   snapshot,
+  wifiSchedule,
   isBusy,
   saveSuccessCount,
   onCopiedMessage,
   onSaveWifi,
+  onSaveGuestWifi,
+  onSaveWifiSchedule,
+  onSetWifiPowerNow,
+  onAddStaticDhcpLease,
+  onDeleteStaticDhcpLease,
+  onOpenSettings,
 }: WifiTabProps) {
   const wifi = snapshot?.wifi ?? null;
 
@@ -79,6 +108,7 @@ export function WifiTab({
   const [selectedPower, setSelectedPower] = useState(
     nearestPower(wifi?.signalPercent ?? 100),
   );
+  const [showQrPreview, setShowQrPreview] = useState(false);
 
   const [ssid5g, setSsid5g] = useState(wifi?.ssid5g ?? '');
   const [enabled5g, setEnabled5g] = useState(wifi?.enabled5g ?? false);
@@ -90,8 +120,8 @@ export function WifiTab({
   const [showPassword5g, setShowPassword5g] = useState(false);
 
   const [maxDevices, setMaxDevices] = useState(wifi?.maxDevices ?? 32);
-  const [selectedSpeedLimit, setSelectedSpeedLimit] = useState<number | null>(
-    wifi?.speedLimitMbps ?? null,
+  const [wifiStandard24g, setWifiStandard24g] = useState<WifiStandard24g>(
+    wifi?.wifiStandard24g ?? 'b,g,n',
   );
 
   useEffect(() => {
@@ -106,7 +136,7 @@ export function WifiTab({
     setSelectedChannel5g(wifi.channel5g);
     setHidden5g(wifi.hidden5g);
     setMaxDevices(wifi.maxDevices);
-    setSelectedSpeedLimit(wifi.speedLimitMbps);
+    setWifiStandard24g(wifi.wifiStandard24g);
   }, [
     wifi?.ssid,
     wifi?.enabled,
@@ -118,7 +148,7 @@ export function WifiTab({
     wifi?.channel5g,
     wifi?.hidden5g,
     wifi?.maxDevices,
-    wifi?.speedLimitMbps,
+    wifi?.wifiStandard24g,
   ]);
 
   useEffect(() => {
@@ -128,25 +158,8 @@ export function WifiTab({
     }
   }, [saveSuccessCount]);
 
-  const show5gSection =
-    wifi?.ssid5g !== null && wifi?.ssid5g !== undefined
-      ? true
-      : snapshot?.isMockData === true;
+  const show5gSection = wifi?.ssid5g !== null && wifi?.ssid5g !== undefined;
   const initialPower = nearestPower(wifi?.signalPercent ?? 100);
-
-  const ssidBytes = NetworkValidators.utf8ByteLength(ssid);
-  const ssidValid = NetworkValidators.isValidSsid(ssid);
-  const passValid =
-    newPassword.length === 0 ||
-    NetworkValidators.isValidWifiPassword(newPassword);
-  const ssid5gBytes = NetworkValidators.utf8ByteLength(ssid5g);
-  const ssid5gValid =
-    !show5gSection ||
-    ssid5g.trim() === '' ||
-    NetworkValidators.isValidSsid(ssid5g);
-  const pass5gValid =
-    password5g.length === 0 ||
-    NetworkValidators.isValidWifiPassword(password5g);
 
   const hasUnsavedChanges = useMemo(() => {
     if (!wifi) return false;
@@ -164,7 +177,7 @@ export function WifiTab({
       (show5gSection && hidden5g !== wifi.hidden5g) ||
       password5g.length > 0 ||
       maxDevices !== wifi.maxDevices ||
-      selectedSpeedLimit !== wifi.speedLimitMbps
+      wifiStandard24g !== wifi.wifiStandard24g
     );
   }, [
     wifi,
@@ -182,16 +195,65 @@ export function WifiTab({
     hidden5g,
     password5g,
     maxDevices,
-    selectedSpeedLimit,
+    wifiStandard24g,
   ]);
 
+  const qrPayload = useMemo(() => {
+    const escapedSsid = ZteH188aParser.escapeWifiQrField(ssid.trim());
+    if (newPassword) {
+      return `WIFI:T:WPA;S:${escapedSsid};P:${ZteH188aParser.escapeWifiQrField(
+        newPassword,
+      )};H:${hiddenSsid};;`;
+    }
+    return `WIFI:T:nopass;S:${escapedSsid};H:${hiddenSsid};;`;
+  }, [ssid, newPassword, hiddenSsid]);
+
+  if (!snapshot) {
+    return (
+      <div className="space-y-3.5 pb-6">
+        <div className="rounded-[24px] bg-[var(--surface-container)] border border-[var(--card-border)] p-8 text-center">
+          <Wifi className="w-10 h-10 text-[var(--primary)] mx-auto mb-3" />
+          <h2 className="text-[16px] font-bold text-[var(--on-surface)]">
+            اتصل بالراوتر لإدارة الواي فاي
+          </h2>
+          <p className="text-[13px] text-[var(--on-surface-variant)] mt-1.5 mb-4">
+            أدخل بيانات دخول راوتر H188A لعرض وتعديل شبكتي 2.4 GHz و5 GHz
+            وشبكة الضيوف وحجز IP الثابت.
+          </p>
+          <button
+            type="button"
+            onClick={onOpenSettings}
+            className="px-6 h-11 rounded-full bg-[var(--primary)] text-[var(--on-primary)] text-[13.5px] font-bold cursor-pointer"
+          >
+            إعدادات الاتصال
+          </button>
+        </div>
+        <WifiScheduleCard
+          schedule={wifiSchedule}
+          isBusy={isBusy}
+          onSaveSchedule={onSaveWifiSchedule}
+          onApplyWifiPowerNow={onSetWifiPowerNow}
+        />
+      </div>
+    );
+  }
+
+  const ssidBytes = NetworkValidators.utf8ByteLength(ssid);
+  const ssidValid = NetworkValidators.isValidSsid(ssid);
+  const passValid =
+    newPassword.length === 0 ||
+    NetworkValidators.isValidWifiPassword(newPassword);
+  const ssid5gBytes = NetworkValidators.utf8ByteLength(ssid5g);
+  const ssid5gValid =
+    !show5gSection ||
+    ssid5g.trim() === '' ||
+    NetworkValidators.isValidSsid(ssid5g);
+  const pass5gValid =
+    password5g.length === 0 ||
+    NetworkValidators.isValidWifiPassword(password5g);
+
   const canSave =
-    !isBusy &&
-    snapshot !== null &&
-    ssidValid &&
-    passValid &&
-    ssid5gValid &&
-    pass5gValid;
+    !isBusy && ssidValid && passValid && ssid5gValid && pass5gValid;
 
   const resetChanges = () => {
     if (!wifi) return;
@@ -207,7 +269,7 @@ export function WifiTab({
     setHidden5g(wifi.hidden5g);
     setPassword5g('');
     setMaxDevices(wifi.maxDevices);
-    setSelectedSpeedLimit(wifi.speedLimitMbps);
+    setWifiStandard24g(wifi.wifiStandard24g);
   };
 
   return (
@@ -395,28 +457,54 @@ export function WifiTab({
           })}
         </div>
 
-        <div className="grid grid-cols-2 gap-2 mt-3.5">
+        {showQrPreview && ssid.trim() && (
+          <div className="mt-3.5 rounded-[18px] bg-[var(--surface-container-high)] p-4 flex flex-col items-center">
+            {newPassword ? (
+              <>
+                <div className="bg-white p-3 rounded-[16px]">
+                  <QRCodeSVG value={qrPayload} size={156} level="M" />
+                </div>
+                <p className="text-[12px] text-[var(--on-surface-variant)] mt-2.5 text-center">
+                  امسح الكود بكاميرا الهاتف للاتصال المباشر بالشبكة.
+                </p>
+              </>
+            ) : (
+              <p className="text-[12.5px] text-[var(--warning)] text-center leading-[19px]">
+                لأسباب أمنية، لا يقرأ التطبيق كلمة سر الواي فاي الحالية من
+                الراوتر. اكتب كلمة السر في خانة كلمة السر بالأعلى لإنشاء رمز QR
+                مشفّر صحيح.
+              </p>
+            )}
+          </div>
+        )}
+
+        <div className="grid grid-cols-3 gap-2 mt-3.5">
+          <button
+            type="button"
+            disabled={!ssid.trim()}
+            onClick={() => setShowQrPreview((v) => !v)}
+            className="h-11 rounded-full border border-[var(--outline)] text-[12.5px] font-semibold text-[var(--on-surface)] flex items-center justify-center gap-1.5 hover:bg-[var(--surface-container-high)] cursor-pointer disabled:opacity-40"
+          >
+            <QrCode className="w-4 h-4" />
+            <span>{showQrPreview ? 'إخفاء QR' : 'عرض QR'}</span>
+          </button>
           <button
             type="button"
             disabled={!ssid.trim()}
             onClick={async () => {
-              const escapedSsid = ZteH188aParser.escapeWifiQrField(ssid.trim());
-              const payload = newPassword
-                ? `WIFI:T:WPA;S:${escapedSsid};P:${ZteH188aParser.escapeWifiQrField(
-                    newPassword,
-                  )};H:${hiddenSsid};;`
-                : `SSID: ${ssid.trim()}`;
-              await NetworkDiagnostics.copyToClipboard(payload);
+              await NetworkDiagnostics.copyToClipboard(
+                newPassword ? qrPayload : `SSID: ${ssid.trim()}`,
+              );
               onCopiedMessage(
                 newPassword
                   ? 'تم نسخ بيانات الواي فاي بصيغة QR'
                   : 'تم نسخ اسم الشبكة',
               );
             }}
-            className="h-11 rounded-full border border-[var(--outline)] text-[13px] font-semibold text-[var(--on-surface)] flex items-center justify-center gap-1.5 hover:bg-[var(--surface-container-high)] cursor-pointer disabled:opacity-40"
+            className="h-11 rounded-full border border-[var(--outline)] text-[12.5px] font-semibold text-[var(--on-surface)] flex items-center justify-center gap-1.5 hover:bg-[var(--surface-container-high)] cursor-pointer disabled:opacity-40"
           >
             <Copy className="w-4 h-4" />
-            <span>{newPassword ? 'نسخ (QR)' : 'نسخ الاسم'}</span>
+            <span>نسخ</span>
           </button>
           <button
             type="button"
@@ -433,13 +521,13 @@ export function WifiTab({
                   });
                   return;
                 } catch {
-                  // Fall back to clipboard
+                  // Fall back
                 }
               }
               await NetworkDiagnostics.copyToClipboard(shareText);
               onCopiedMessage('تم نسخ بيانات الواي فاي للمشاركة.');
             }}
-            className="h-11 rounded-full border border-[var(--outline)] text-[13px] font-semibold text-[var(--on-surface)] flex items-center justify-center gap-1.5 hover:bg-[var(--surface-container-high)] cursor-pointer disabled:opacity-40"
+            className="h-11 rounded-full border border-[var(--outline)] text-[12.5px] font-semibold text-[var(--on-surface)] flex items-center justify-center gap-1.5 hover:bg-[var(--surface-container-high)] cursor-pointer disabled:opacity-40"
           >
             <Share2 className="w-4 h-4" />
             <span>مشاركة</span>
@@ -548,7 +636,7 @@ export function WifiTab({
         </ElevatedSectionCard>
       )}
 
-      {/* Limits Card */}
+      {/* Limits Card (includes Router Chef 6 Mbps tier) */}
       <ElevatedSectionCard title="حد الأجهزة والسرعة" icon={Gauge}>
         <div className="flex items-center justify-between gap-2 mb-3">
           <div className="flex items-center gap-1.5 text-[13.5px] text-[var(--on-surface)]">
@@ -574,24 +662,32 @@ export function WifiTab({
 
         <hr className="my-3.5 border-[var(--outline-variant)]" />
 
-        <div className="text-[13.5px] font-semibold text-[var(--on-surface)] mb-2">
-          تحديد سرعة الواي فاي
+        <div className="text-[13.5px] font-semibold text-[var(--on-surface)] mb-1.5">
+          وضع بث 2.4 GHz (توفير الباقة الفعلي على H188A)
         </div>
-        <div className="flex flex-wrap gap-2">
-          {SPEED_OPTIONS.map((limit) => {
-            const selected = selectedSpeedLimit === limit;
+        <p className="text-[11.5px] text-[var(--on-surface-variant)] leading-[17px] mb-2.5">
+          فيرموير فودافون لراوتر ZTE H188A لا يدعم تحديد السرعة بالميجابت لكل
+          جهاز؛ الخيار الحقيقي المتاح هو ضبط وضع الراديو (802.11b يقلل سرعة
+          الـ 2.4G تلقائيًا إلى ~5 Mbps).
+        </p>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+          {WIFI_STANDARD_OPTIONS.map((opt) => {
+            const selected = wifiStandard24g === opt.value;
             return (
               <button
-                key={limit === null ? 'unlimited' : limit}
+                key={opt.value}
                 type="button"
-                onClick={() => setSelectedSpeedLimit(limit)}
-                className={`px-3.5 py-1.5 rounded-[12px] text-[12.5px] font-semibold border transition-colors cursor-pointer ${
+                onClick={() => setWifiStandard24g(opt.value)}
+                className={`rounded-[14px] px-3 py-2.5 text-right border transition-colors cursor-pointer ${
                   selected
-                    ? 'bg-[var(--primary-container)] text-[var(--on-primary-container)] border-[var(--primary)]'
+                    ? 'bg-[var(--primary-container)] text-[var(--on-primary-container)] border-[var(--primary)] border-[1.5px]'
                     : 'bg-transparent text-[var(--on-surface)] border-[var(--outline-variant)] hover:bg-[var(--surface-container-high)]'
                 }`}
               >
-                {limit === null ? 'بدون حد' : `${limit} Mbps`}
+                <div className="text-[12.5px] font-bold">{opt.label}</div>
+                <div className="text-[10.5px] opacity-80 leading-[15px] mt-0.5">
+                  {opt.detail}
+                </div>
               </button>
             );
           })}
@@ -607,7 +703,7 @@ export function WifiTab({
             ssid,
             password: newPassword || null,
             maxDevices,
-            speedLimitMbps: selectedSpeedLimit,
+            wifiStandard24g,
             enabled: wifiEnabled,
             signalPercent: selectedPower,
             channel: selectedChannel,
@@ -624,6 +720,28 @@ export function WifiTab({
         <Save className="w-[18px] h-[18px]" />
         <span>حفظ إعدادات الواي فاي</span>
       </button>
+
+      {/* Advanced Controls: Guest Wi-Fi, Schedule, Static DHCP */}
+      <GuestWifiCard
+        snapshot={snapshot}
+        isBusy={isBusy}
+        onSaveGuestWifi={onSaveGuestWifi}
+      />
+
+      <WifiScheduleCard
+        schedule={wifiSchedule}
+        wifiEnabled={wifi?.enabled}
+        isBusy={isBusy}
+        onSaveSchedule={onSaveWifiSchedule}
+        onApplyWifiPowerNow={onSetWifiPowerNow}
+      />
+
+      <StaticDhcpCard
+        snapshot={snapshot}
+        isBusy={isBusy}
+        onAddLease={onAddStaticDhcpLease}
+        onDeleteLease={onDeleteStaticDhcpLease}
+      />
     </div>
   );
 }

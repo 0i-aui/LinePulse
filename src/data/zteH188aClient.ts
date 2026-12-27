@@ -1,5 +1,7 @@
 import { RouterClient, RouterResult } from './routerClient';
 import {
+  GuestWifiUpdate,
+  MacFilterMode,
   NetworkValidators,
   RouterSnapshot,
   RouterStatus,
@@ -7,18 +9,24 @@ import {
 } from './routerModels';
 import { ZteH188aParser } from './zteH188aParser';
 
-const REQUEST_TIMEOUT_MS = 6000;
+interface ProxyResponse {
+  status: number;
+  body: string;
+  sessionToken?: string;
+  hasCookies?: boolean;
+  error?: string;
+}
 
 /**
- * Browser port of ZteH188aClient.kt for Vodafone ZTE ZXHN H188A
- * (firmware H188A V2.1.1P9N3_VDF).
+ * Real HTTP client for Vodafone ZTE ZXHN H188A (H188A V2.1.1P9N3_VDF).
  *
- * Note: browsers block direct HTTP requests to local LAN IPs (e.g. 192.168.1.1)
- * from HTTPS origins due to mixed-content and CORS policies. When unreachable,
- * clear Arabic error messages explain the limitation.
+ * All requests go through the local Express proxy (`/api/router/request`)
+ * which enforces strict gateway IP and Lua endpoint allowlists and holds
+ * upstream router cookies strictly in memory.
  */
 export class ZteH188aClient implements RouterClient {
   private isLoggedIn = false;
+  private sessionToken: string | null = null;
 
   constructor(
     private readonly gatewayIp: string,
@@ -26,15 +34,26 @@ export class ZteH188aClient implements RouterClient {
     private readonly passwordProvider: () => string,
   ) {}
 
-  private get baseUrl(): string {
-    return `http://${this.gatewayIp.trim()}`;
-  }
-
   private assertSupportedGateway(): void {
     if (!NetworkValidators.isSupportedGatewayIp(this.gatewayIp)) {
       throw new Error(
         'عنوان الراوتر غير مدعوم. اختر عنوانًا من العناوين المتاحة في الإعدادات.',
       );
+    }
+  }
+
+  async logout(): Promise<void> {
+    if (!this.sessionToken) return;
+    try {
+      await fetch('/api/router/logout', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${this.sessionToken}` },
+      });
+    } catch {
+      // Ignore network errors on logout
+    } finally {
+      this.sessionToken = null;
+      this.isLoggedIn = false;
     }
   }
 
@@ -61,13 +80,15 @@ export class ZteH188aClient implements RouterClient {
     );
     const dsl = ZteH188aParser.parseDslInfo(dslXml);
     const wifi = ZteH188aParser.parseWifiSettings(wifiXml);
-    const blockedMacs = ZteH188aParser.parseBlockedMacs(macFilterXml);
+    const macFilter = ZteH188aParser.parseMacFilter(macFilterXml, wifiXml);
+    const blockedMacs = ZteH188aParser.parseBlockedMacs(macFilterXml, wifiXml);
     const devices = ZteH188aParser.parseConnectedDevices(
       devListXml,
       blockedMacs,
     );
     const [primaryDns, secondaryDns] = ZteH188aParser.parseDns(dhcpXml);
     const [rxMb, txMb] = ZteH188aParser.parseUsageRxTxMb(wanXml);
+    const staticDhcpLeases = ZteH188aParser.parseStaticDhcpLeases(dhcpXml);
 
     return {
       status,
@@ -77,10 +98,11 @@ export class ZteH188aClient implements RouterClient {
       primaryDns,
       secondaryDns,
       usageTodayMb: rxMb + txMb,
-      isMockData: false,
       rxMb,
       txMb,
       capturedAtMs: Date.now(),
+      staticDhcpLeases,
+      macFilter,
     };
   }
 
@@ -88,7 +110,7 @@ export class ZteH188aClient implements RouterClient {
     try {
       this.assertSupportedGateway();
       this.isLoggedIn = false;
-      await this.ensureLoggedIn();
+      await this.ensureLoggedIn(true);
       const devXml = await this.fetchMenuData('status_dev_info_t.lua');
       let wanXml = '';
       try {
@@ -104,7 +126,7 @@ export class ZteH188aClient implements RouterClient {
         ),
       };
     } catch (err) {
-      return { ok: false, error: formatBrowserLanError(err) };
+      return { ok: false, error: formatError(err) };
     }
   }
 
@@ -162,8 +184,13 @@ export class ZteH188aClient implements RouterClient {
         ESSIDHideEnable: update.hidden ? '1' : '0',
         Channel:
           update.channel.toLowerCase() === 'auto' ? '0' : update.channel,
-        RateLimit: String(update.speedLimitMbps ?? 0),
       };
+      if (
+        currentWifi.standardFieldSupported ||
+        update.wifiStandard24g !== 'b,g,n'
+      ) {
+        fields24g.Standard = update.wifiStandard24g;
+      }
       if (currentWifi.viewName24g) {
         fields24g.ViewName = currentWifi.viewName24g;
       }
@@ -185,7 +212,6 @@ export class ZteH188aClient implements RouterClient {
             update.channel5g.toLowerCase() === 'auto'
               ? '0'
               : update.channel5g,
-          RateLimit: String(update.speedLimitMbps ?? 0),
         };
         if (update.password5g) {
           fields5g.KeyPassphrase = update.password5g;
@@ -195,7 +221,7 @@ export class ZteH188aClient implements RouterClient {
 
       return { ok: true, value: undefined };
     } catch (err) {
-      return { ok: false, error: formatBrowserLanError(err) };
+      return { ok: false, error: formatError(err) };
     }
   }
 
@@ -233,13 +259,237 @@ export class ZteH188aClient implements RouterClient {
       await this.postMenuDataWithRetry('lan_dhcp_t.lua', fields);
       return { ok: true, value: undefined };
     } catch (err) {
-      return { ok: false, error: formatBrowserLanError(err) };
+      return { ok: false, error: formatError(err) };
     }
   }
 
-  async setDeviceBlocked(
+  async updateGuestWifi(update: GuestWifiUpdate): Promise<RouterResult<void>> {
+    try {
+      this.assertSupportedGateway();
+      const cleanSsid = update.ssid.trim();
+      if (!NetworkValidators.isValidSsid(cleanSsid)) {
+        return {
+          ok: false,
+          error: 'اسم شبكة الضيوف يجب أن يكون بين 1 و32 بايت UTF-8.',
+        };
+      }
+      if (
+        update.password &&
+        !NetworkValidators.isValidWifiPassword(update.password)
+      ) {
+        return {
+          ok: false,
+          error: 'كلمة سر شبكة الضيوف يجب أن تكون بين 8 و63 حرفًا.',
+        };
+      }
+      await this.ensureLoggedIn();
+      const currentWifiXml = await this.fetchMenuData('wlan_basic_adconf_t.lua');
+      const currentWifi = ZteH188aParser.parseWifiSettings(currentWifiXml);
+      if (!currentWifi.guest?.viewName) {
+        return {
+          ok: false,
+          error: 'فيرموير هذا الراوتر لا يوفّر واجهة شبكة ضيوف ثانوية عبر API.',
+        };
+      }
+      const fields: Record<string, string> = {
+        IF_ACTION: 'Apply',
+        ViewName: currentWifi.guest.viewName,
+        Enable: update.enabled ? '1' : '0',
+        ESSID: cleanSsid,
+        MaxUserNum: String(Math.min(32, Math.max(1, update.maxDevices))),
+        ESSIDHideEnable: update.hidden ? '1' : '0',
+      };
+      if (update.password) {
+        fields.KeyPassphrase = update.password;
+      }
+      await this.postMenuDataWithRetry('wlan_basic_adconf_t.lua', fields);
+      return { ok: true, value: undefined };
+    } catch (err) {
+      return { ok: false, error: formatError(err) };
+    }
+  }
+
+  async setPrimaryWifiEnabled(enabled: boolean): Promise<RouterResult<void>> {
+    try {
+      this.assertSupportedGateway();
+      await this.ensureLoggedIn();
+      const currentWifiXml = await this.fetchMenuData('wlan_basic_adconf_t.lua');
+      const currentWifi = ZteH188aParser.parseWifiSettings(currentWifiXml);
+      const fields: Record<string, string> = {
+        IF_ACTION: 'Apply',
+        Enable: enabled ? '1' : '0',
+      };
+      if (currentWifi.viewName24g) fields.ViewName = currentWifi.viewName24g;
+      await this.postMenuDataWithRetry('wlan_basic_adconf_t.lua', fields);
+      return { ok: true, value: undefined };
+    } catch (err) {
+      return { ok: false, error: formatError(err) };
+    }
+  }
+
+  async upsertStaticDhcpLease(
     macAddress: string,
-    blocked: boolean,
+    ipAddress: string,
+    hostName: string,
+    viewName?: string,
+  ): Promise<RouterResult<void>> {
+    try {
+      this.assertSupportedGateway();
+      if (!NetworkValidators.isValidMac(macAddress)) {
+        return { ok: false, error: 'صيغة MAC Address غير صالحة.' };
+      }
+      if (!NetworkValidators.isValidIpv4(ipAddress)) {
+        return { ok: false, error: 'صيغة عنوان IPv4 غير صالحة.' };
+      }
+      await this.ensureLoggedIn();
+      const fields: Record<string, string> = {
+        IF_ACTION: 'Apply',
+        MACAddress: NetworkValidators.normalizeMac(macAddress),
+        IPAddress: ipAddress.trim(),
+        Enable: '1',
+      };
+      if (hostName.trim()) {
+        fields.HostName = hostName.trim().slice(0, 32);
+      }
+      if (viewName) {
+        fields.ViewName = viewName;
+        fields._InstID = viewName;
+      }
+      await this.postMenuDataWithRetry('lan_dhcp_t.lua', fields);
+      return { ok: true, value: undefined };
+    } catch (err) {
+      return { ok: false, error: formatError(err) };
+    }
+  }
+
+  async deleteStaticDhcpLease(viewName: string): Promise<RouterResult<void>> {
+    try {
+      this.assertSupportedGateway();
+      if (!viewName.trim()) {
+        return { ok: false, error: 'تعذر تحديد السجل المطلوب حذفه.' };
+      }
+      await this.ensureLoggedIn();
+      await this.postMenuDataWithRetry('lan_dhcp_t.lua', {
+        IF_ACTION: 'Delete',
+        ViewName: viewName.trim(),
+        _InstID: viewName.trim(),
+      });
+      return { ok: true, value: undefined };
+    } catch (err) {
+      return { ok: false, error: formatError(err) };
+    }
+  }
+
+  async setMacFilterMode(mode: MacFilterMode): Promise<RouterResult<void>> {
+    try {
+      this.assertSupportedGateway();
+      await this.ensureLoggedIn();
+
+      let macFilterXml = '';
+      let wifiXml = '';
+      try {
+        macFilterXml = await this.fetchMenuData('wlan_mac_filter_t.lua');
+      } catch {
+        macFilterXml = '';
+      }
+      try {
+        wifiXml = await this.fetchMenuData('wlan_basic_adconf_t.lua');
+      } catch {
+        wifiXml = '';
+      }
+
+      const state = ZteH188aParser.parseMacFilter(macFilterXml, wifiXml);
+      const wifi = ZteH188aParser.parseWifiSettings(wifiXml);
+      const policyVal =
+        mode === 'whitelist' ? '2' : mode === 'blacklist' ? '1' : '0';
+      const controlVal = mode === 'disabled' ? '0' : '1';
+      const policyKey = state.policyField ?? 'ACLPolicy';
+
+      let applied = false;
+      let lastError = 'فيرموير هذا الراوتر لا يقبل تغيير وضع تصفية MAC عبر الواجهة البرمجية.';
+
+      // Check whether wlan_mac_filter_t.lua itself exposes the policy field
+      const macFilterHasPolicy =
+        /ACLPolicy|FilterMode|<ParaName>\s*Mode\s*<\/ParaName>/i.test(
+          macFilterXml,
+        );
+      if (macFilterHasPolicy || !wifi.viewName24g) {
+        const fields: Record<string, string> = {
+          IF_ACTION: 'Apply',
+          [policyKey]: policyVal,
+        };
+        if (state.controlEnabledField) {
+          fields.MACAddressControlEnabled = controlVal;
+        }
+        if (state.aclViewName) {
+          fields.ViewName = state.aclViewName;
+          fields._InstID = state.aclViewName;
+        }
+        try {
+          await this.postMenuDataWithRetry('wlan_mac_filter_t.lua', fields);
+          applied = true;
+        } catch (err) {
+          lastError = formatError(err);
+        }
+      }
+
+      // Also apply to WLAN configuration table when the firmware stores ACLPolicy on WLANCfg
+      const wifiHasPolicy = /ACLPolicy|MACAddressControlEnabled/i.test(wifiXml);
+      if ((wifiHasPolicy || !applied) && wifi.viewName24g) {
+        const targetViews = [wifi.viewName24g];
+        if (wifi.viewName5g) targetViews.push(wifi.viewName5g);
+        let wifiAppliedCount = 0;
+        for (const viewName of targetViews) {
+          const wFields: Record<string, string> = {
+            IF_ACTION: 'Apply',
+            ViewName: viewName,
+            ACLPolicy: policyVal,
+            MACAddressControlEnabled: controlVal,
+          };
+          try {
+            await this.postMenuDataWithRetry('wlan_basic_adconf_t.lua', wFields);
+            wifiAppliedCount++;
+          } catch (err) {
+            lastError = formatError(err);
+          }
+        }
+        if (wifiAppliedCount > 0) {
+          applied = true;
+        }
+      }
+
+      if (!applied) {
+        return { ok: false, error: lastError };
+      }
+
+      // Verify state was persisted by re-reading once
+      try {
+        const verifyMacXml = await this.fetchMenuData('wlan_mac_filter_t.lua');
+        const verifyWifiXml = await this.fetchMenuData('wlan_basic_adconf_t.lua');
+        const verified = ZteH188aParser.parseMacFilter(
+          verifyMacXml,
+          verifyWifiXml,
+        );
+        if (verified.modeDetected && verified.mode !== mode) {
+          return {
+            ok: false,
+            error:
+              'أرسل الراوتر استجابة نجاح لكنه لم يغيّر وضع ACLPolicy فعليًا. تأكد من صلاحية حساب الأدمن أو غيّر الوضع من صفحة الراوتر.',
+          };
+        }
+      } catch {
+        // Ignore verification read failure if write succeeded
+      }
+
+      return { ok: true, value: undefined };
+    } catch (err) {
+      return { ok: false, error: formatError(err) };
+    }
+  }
+
+  async addMacFilterEntry(
+    macAddress: string,
+    name = '',
   ): Promise<RouterResult<void>> {
     try {
       this.assertSupportedGateway();
@@ -261,31 +511,117 @@ export class ZteH188aClient implements RouterClient {
         macFilterXml,
         normalizedMac,
       );
-      if (blocked) {
-        const fields: Record<string, string> = {
-          IF_ACTION: 'Apply',
-          MACAddress: normalizedMac,
-          Enable: '1',
+      const fields: Record<string, string> = {
+        IF_ACTION: 'Apply',
+        MACAddress: normalizedMac,
+        Enable: '1',
+      };
+      const cleanName = name.trim().slice(0, 32);
+      if (cleanName) {
+        fields.Name = cleanName;
+        fields.HostName = cleanName;
+      }
+      if (existingViews[0]) {
+        fields.ViewName = existingViews[0];
+        fields._InstID = existingViews[0];
+      }
+      await this.postMenuDataWithRetry('wlan_mac_filter_t.lua', fields);
+      return { ok: true, value: undefined };
+    } catch (err) {
+      return { ok: false, error: formatError(err) };
+    }
+  }
+
+  async removeMacFilterEntry(
+    macAddress: string,
+    viewName?: string,
+  ): Promise<RouterResult<void>> {
+    try {
+      this.assertSupportedGateway();
+      if (!NetworkValidators.isValidMac(macAddress)) {
+        return { ok: false, error: 'صيغة MAC Address غير صالحة.' };
+      }
+      const normalizedMac = NetworkValidators.normalizeMac(macAddress);
+      await this.ensureLoggedIn();
+      let views: string[] = [];
+      if (viewName?.trim()) {
+        views = [viewName.trim()];
+      } else {
+        let macFilterXml = '';
+        try {
+          macFilterXml = await this.fetchMenuData('wlan_mac_filter_t.lua');
+        } catch {
+          macFilterXml = '';
+        }
+        views = ZteH188aParser.findAllMacFilterViewNames(
+          macFilterXml,
+          normalizedMac,
+        );
+      }
+      if (views.length === 0) {
+        return {
+          ok: false,
+          error: 'لم يتم العثور على هذا العنوان في قائمة MAC Filter بالراوتر.',
         };
-        if (existingViews[0]) {
-          fields.ViewName = existingViews[0];
-          fields._InstID = existingViews[0];
-        }
-        await this.postMenuDataWithRetry('wlan_mac_filter_t.lua', fields);
-      } else if (existingViews.length > 0) {
-        for (const viewName of existingViews) {
-          await this.postMenuDataWithRetry('wlan_mac_filter_t.lua', {
-            IF_ACTION: 'Delete',
-            MACAddress: normalizedMac,
-            Enable: '0',
-            ViewName: viewName,
-            _InstID: viewName,
-          });
-        }
+      }
+      for (const v of views) {
+        await this.postMenuDataWithRetry('wlan_mac_filter_t.lua', {
+          IF_ACTION: 'Delete',
+          MACAddress: normalizedMac,
+          Enable: '0',
+          ViewName: v,
+          _InstID: v,
+        });
       }
       return { ok: true, value: undefined };
     } catch (err) {
-      return { ok: false, error: formatBrowserLanError(err) };
+      return { ok: false, error: formatError(err) };
+    }
+  }
+
+  async setDeviceBlocked(
+    macAddress: string,
+    blocked: boolean,
+  ): Promise<RouterResult<void>> {
+    try {
+      this.assertSupportedGateway();
+      if (!NetworkValidators.isValidMac(macAddress)) {
+        return {
+          ok: false,
+          error: 'صيغة MAC Address غير صالحة (مثال: AA:BB:CC:DD:EE:FF).',
+        };
+      }
+      const normalizedMac = NetworkValidators.normalizeMac(macAddress);
+      await this.ensureLoggedIn();
+      let macFilterXml = '';
+      let wifiXml = '';
+      try {
+        macFilterXml = await this.fetchMenuData('wlan_mac_filter_t.lua');
+      } catch {
+        macFilterXml = '';
+      }
+      try {
+        wifiXml = await this.fetchMenuData('wlan_basic_adconf_t.lua');
+      } catch {
+        wifiXml = '';
+      }
+      const state = ZteH188aParser.parseMacFilter(macFilterXml, wifiXml);
+      if (state.mode === 'whitelist') {
+        return {
+          ok: false,
+          error:
+            'الراوتر حاليًا على وضع القائمة البيضاء (المسموح فقط). أزل الجهاز من القائمة المسموحة أو بدّل الوضع إلى قائمة الحظر.',
+        };
+      }
+      if (blocked) {
+        if (state.mode === 'disabled') {
+          await this.setMacFilterMode('blacklist');
+        }
+        return this.addMacFilterEntry(normalizedMac);
+      }
+      return this.removeMacFilterEntry(normalizedMac);
+    } catch (err) {
+      return { ok: false, error: formatError(err) };
     }
   }
 
@@ -311,7 +647,7 @@ export class ZteH188aClient implements RouterClient {
       }
       return { ok: true, value: undefined };
     } catch (err) {
-      return { ok: false, error: formatBrowserLanError(err) };
+      return { ok: false, error: formatError(err) };
     }
   }
 
@@ -322,24 +658,30 @@ export class ZteH188aClient implements RouterClient {
       await this.postMenuDataWithRetry('mgr_dev_reboot_t.lua', {
         IF_ACTION: 'Reboot',
       });
-      this.isLoggedIn = false;
+      await this.logout();
       return { ok: true, value: undefined };
     } catch (err) {
-      return { ok: false, error: formatBrowserLanError(err) };
+      return { ok: false, error: formatError(err) };
     }
   }
 
-  private async ensureLoggedIn(): Promise<void> {
-    if (this.isLoggedIn) return;
+  private async ensureLoggedIn(resetSession = false): Promise<void> {
+    if (this.isLoggedIn && !resetSession) return;
     const password = this.passwordProvider();
     if (!password.trim()) {
-      throw new Error('لم يتم إدخال كلمة سر الراوتر في الإعدادات.');
+      throw new Error('أدخل كلمة سر الراوتر أولًا للاتصال بالراوتر الحقيقي.');
     }
 
-    const entryBody = await this.httpGet('/?_type=loginData&_tag=login_entry');
+    const entryBody = await this.proxyRequest(
+      'GET',
+      'loginData',
+      'login_entry',
+      undefined,
+      resetSession,
+    );
     let loginToken = ZteH188aParser.extractToken(entryBody);
     if (!loginToken) {
-      const rootBody = await this.httpGet('/');
+      const rootBody = await this.proxyRequest('GET', 'root', '');
       loginToken = ZteH188aParser.extractToken(rootBody);
     }
 
@@ -356,8 +698,10 @@ export class ZteH188aClient implements RouterClient {
       params.Frm_Logintoken = loginToken;
     }
 
-    const loginResp = await this.httpPost(
-      '/?_type=loginData&_tag=login_entry',
+    const loginResp = await this.proxyRequest(
+      'POST',
+      'loginData',
+      'login_entry',
       params,
     );
     const result = ZteH188aParser.parseLoginResult(loginResp);
@@ -378,23 +722,17 @@ export class ZteH188aClient implements RouterClient {
   }
 
   private async fetchMenuData(tag: string): Promise<string> {
-    const body = await this.httpGet(
-      `/?_type=menuData&_tag=${encodeURIComponent(tag)}&_=${Date.now()}`,
-    );
+    const body = await this.proxyRequest('GET', 'menuData', tag);
     if (/login_entry/i.test(body) && !body.includes('<ParaName>')) {
       this.isLoggedIn = false;
-      await this.ensureLoggedIn();
-      return this.httpGet(
-        `/?_type=menuData&_tag=${encodeURIComponent(tag)}&_=${Date.now()}`,
-      );
+      await this.ensureLoggedIn(true);
+      return this.proxyRequest('GET', 'menuData', tag);
     }
     return body;
   }
 
   private async fetchSessionToken(tag: string): Promise<string | null> {
-    const pageBody = await this.httpGet(
-      `/?_type=menuView&_tag=${encodeURIComponent(tag)}`,
-    );
+    const pageBody = await this.proxyRequest('GET', 'menuView', tag);
     return ZteH188aParser.extractToken(pageBody);
   }
 
@@ -404,21 +742,15 @@ export class ZteH188aClient implements RouterClient {
   ): Promise<string> {
     const token = await this.fetchSessionToken(tag);
     if (token) fields._sessionTmpToken = token;
-    const response = await this.httpPost(
-      `/?_type=menuData&_tag=${encodeURIComponent(tag)}`,
-      fields,
-    );
+    const response = await this.proxyRequest('POST', 'menuData', tag, fields);
     const result = ZteH188aParser.parseActionResult(response);
     if (result.kind === 'success') return response;
     if (result.kind === 'session_expired') {
       this.isLoggedIn = false;
-      await this.ensureLoggedIn();
+      await this.ensureLoggedIn(true);
       const retryToken = await this.fetchSessionToken(tag);
       if (retryToken) fields._sessionTmpToken = retryToken;
-      const retryResp = await this.httpPost(
-        `/?_type=menuData&_tag=${encodeURIComponent(tag)}`,
-        fields,
-      );
+      const retryResp = await this.proxyRequest('POST', 'menuData', tag, fields);
       const retryResult = ZteH188aParser.parseActionResult(retryResp);
       if (retryResult.kind === 'success') return retryResp;
       if (retryResult.kind === 'session_expired') {
@@ -429,70 +761,48 @@ export class ZteH188aClient implements RouterClient {
     throw new Error(`رفض الراوتر التعديل: ${result.message}`);
   }
 
-  private async httpGet(path: string): Promise<string> {
-    const controller = new AbortController();
-    const timer = window.setTimeout(
-      () => controller.abort(),
-      REQUEST_TIMEOUT_MS,
-    );
-    try {
-      const resp = await fetch(`${this.baseUrl}${path}`, {
-        method: 'GET',
-        credentials: 'include',
-        redirect: 'manual',
-        signal: controller.signal,
-        headers: {
-          Accept: 'application/xml, text/html, */*',
-        },
-      });
-      if (resp.status >= 400) {
-        throw new Error(`استجابة غير متوقعة من الراوتر (HTTP ${resp.status})`);
-      }
-      return await resp.text();
-    } finally {
-      window.clearTimeout(timer);
-    }
-  }
-
-  private async httpPost(
-    path: string,
-    form: Record<string, string>,
+  private async proxyRequest(
+    method: 'GET' | 'POST',
+    type: 'root' | 'loginData' | 'menuData' | 'menuView',
+    tag: string,
+    form?: Record<string, string>,
+    resetSession = false,
   ): Promise<string> {
-    const controller = new AbortController();
-    const timer = window.setTimeout(
-      () => controller.abort(),
-      REQUEST_TIMEOUT_MS,
-    );
-    try {
-      const body = new URLSearchParams(form).toString();
-      const resp = await fetch(`${this.baseUrl}${path}`, {
-        method: 'POST',
-        credentials: 'include',
-        redirect: 'manual',
-        signal: controller.signal,
-        headers: {
-          'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
-          'X-Requested-With': 'XMLHttpRequest',
-        },
-        body,
-      });
-      if (resp.status >= 400) {
-        throw new Error(`استجابة غير متوقعة من الراوتر (HTTP ${resp.status})`);
-      }
-      return await resp.text();
-    } finally {
-      window.clearTimeout(timer);
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+    };
+    if (this.sessionToken) {
+      headers.Authorization = `Bearer ${this.sessionToken}`;
     }
+
+    const resp = await fetch('/api/router/request', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        gatewayIp: this.gatewayIp.trim(),
+        method,
+        type,
+        tag,
+        form,
+        resetSession,
+      }),
+    });
+
+    const data = (await resp.json()) as ProxyResponse;
+    if (data.sessionToken) {
+      this.sessionToken = data.sessionToken;
+    }
+    if (!resp.ok) {
+      throw new Error(data.error || 'تعذر الاتصال بالراوتر عبر الخادم المحلي.');
+    }
+    if (data.status >= 400) {
+      throw new Error(`استجابة غير متوقعة من الراوتر (HTTP ${data.status})`);
+    }
+    return data.body;
   }
 }
 
-function formatBrowserLanError(err: unknown): string {
-  if (err instanceof DOMException && err.name === 'AbortError') {
-    return 'انتهت مهلة الاتصال بالراوتر. تأكد من اتصالك بشبكة الواي فاي الخاصة بالراوتر.';
-  }
-  if (err instanceof TypeError) {
-    return 'تعذر الوصول إلى الراوتر مباشرة من المتصفح بسبب قيود الأمان (CORS / HTTPS Mixed Content). يمكنك استخدام وضع المعاينة التجريبي أو تشغيل الواجهة محليًا عبر بروكسي LAN.';
-  }
+function formatError(err: unknown): string {
   if (err instanceof Error && err.message) {
     return err.message;
   }

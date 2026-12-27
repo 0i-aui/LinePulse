@@ -10,9 +10,55 @@ export const THEME_MODE_LABELS: Record<ThemeMode, string> = {
   [ThemeMode.DARK]: 'داكن',
 };
 
+export enum DeviceCategory {
+  UNKNOWN = 'unknown',
+  PHONE = 'phone',
+  LAPTOP = 'laptop',
+  TV = 'tv',
+  GAMING = 'gaming',
+  CAMERA = 'camera',
+  PRINTER = 'printer',
+  NETWORK = 'network',
+  IOT = 'iot',
+}
+
+export const DEVICE_CATEGORY_LABELS: Record<DeviceCategory, string> = {
+  [DeviceCategory.UNKNOWN]: 'غير مصنّف',
+  [DeviceCategory.PHONE]: 'هاتف',
+  [DeviceCategory.LAPTOP]: 'كمبيوتر',
+  [DeviceCategory.TV]: 'تلفاز ذكي',
+  [DeviceCategory.GAMING]: 'ألعاب',
+  [DeviceCategory.CAMERA]: 'كاميرا',
+  [DeviceCategory.PRINTER]: 'طابعة',
+  [DeviceCategory.NETWORK]: 'مقوّي/شبكة',
+  [DeviceCategory.IOT]: 'جهاز ذكي',
+};
+
+export type NetworkEventKind =
+  | 'device_joined'
+  | 'device_left'
+  | 'ip_changed'
+  | 'device_blocked'
+  | 'device_unblocked'
+  | 'wifi_updated'
+  | 'dns_updated'
+  | 'wan_reconnected'
+  | 'router_rebooted'
+  | 'mac_filter_updated';
+
+export interface NetworkEvent {
+  id: string;
+  kind: NetworkEventKind;
+  title: string;
+  detail: string;
+  timestampMs: number;
+}
+
 export interface RouterStatus {
   model: string;
   firmware: string;
+  hardwareVersion: string;
+  bootVersion: string;
   connectionState: string;
   uptime: string;
   serialNumber: string;
@@ -20,12 +66,37 @@ export interface RouterStatus {
   wanIp: string;
 }
 
+export type WifiStandard24g = 'b,g,n' | 'g,n' | 'b';
+
+export const WIFI_STANDARD_OPTIONS: Array<{
+  value: WifiStandard24g;
+  label: string;
+  detail: string;
+}> = [
+  {
+    value: 'b,g,n',
+    label: 'b/g/n (عادي)',
+    detail: 'أقصى توافق وسرعة طبيعية لشبكة 2.4 GHz',
+  },
+  {
+    value: 'g,n',
+    label: 'g/n (أسرع)',
+    detail: 'يلغي وضع 802.11b القديم لتحسين الاستقرار',
+  },
+  {
+    value: 'b',
+    label: '802.11b فقط (~5 Mbps)',
+    detail: 'حيلة الحفاظ على الباقة الفعلية على راوتر H188A (يؤثر على كل أجهزة 2.4G)',
+  },
+];
+
 export interface WifiSettings {
   ssid: string;
   band: string;
   maxDevices: number;
   signalPercent: number;
-  speedLimitMbps: number | null;
+  wifiStandard24g: WifiStandard24g;
+  standardFieldSupported: boolean;
   enabled: boolean;
   channel: string;
   hidden: boolean;
@@ -35,13 +106,114 @@ export interface WifiSettings {
   hidden5g: boolean;
   viewName24g?: string | null;
   viewName5g?: string | null;
+  guest?: GuestWifiSettings | null;
 }
+
+export interface GuestWifiSettings {
+  ssid: string;
+  enabled: boolean;
+  maxDevices: number;
+  hidden: boolean;
+  viewName: string | null;
+}
+
+export interface GuestWifiUpdate {
+  ssid: string;
+  password: string | null;
+  enabled: boolean;
+  maxDevices: number;
+  hidden: boolean;
+}
+
+export interface StaticDhcpLease {
+  viewName: string;
+  macAddress: string;
+  ipAddress: string;
+  hostName: string;
+  enabled: boolean;
+}
+
+export type MacFilterMode = 'disabled' | 'blacklist' | 'whitelist';
+
+export interface MacFilterEntry {
+  viewName: string;
+  macAddress: string;
+  enabled: boolean;
+  name: string;
+  wlanRef: string;
+}
+
+export interface MacFilterState {
+  mode: MacFilterMode;
+  modeDetected: boolean;
+  entries: MacFilterEntry[];
+  aclViewName: string | null;
+  policyField: 'ACLPolicy' | 'FilterMode' | 'Mode' | null;
+  controlEnabledField: boolean;
+}
+
+export interface DslBaselineSnapshot {
+  label: string;
+  capturedAtMs: number;
+  downstreamMbps: number;
+  upstreamMbps: number;
+  maxDownstreamMbps: number;
+  noiseMarginDb: number;
+  attenuationDb: number;
+  crcErrors: number;
+  fecErrors: number;
+}
+
+export interface DailyUsageEntry {
+  date: string; // YYYY-MM-DD
+  usedMb: number;
+  lastRxMb: number;
+  lastTxMb: number;
+}
+
+export interface WifiScheduleConfig {
+  enabled: boolean;
+  offTime: string; // HH:MM
+  onTime: string; // HH:MM
+  days: number[]; // 0=Sun..6=Sat
+}
+
+export interface NotificationSettings {
+  enabled: boolean;
+  onNewDevice: boolean;
+  onSnrDrop: boolean;
+  onWanIpChange: boolean;
+  onQuotaWarning: boolean;
+  snrThresholdDb: number;
+}
+
+export interface NextDnsConfig {
+  profileId: string;
+  primaryIpv4: string;
+  secondaryIpv4: string;
+  autoLinkOnIpChange: boolean;
+  lastLinkedIp: string;
+  lastLinkedAtMs: number | null;
+}
+
+export interface NextDnsTestResult {
+  status: string;
+  protocol?: string;
+  profile?: string;
+  server?: string;
+  client?: string;
+  srcIP?: string;
+  destIP?: string;
+}
+
+export const NEXTDNS_DEFAULT_PRIMARY = '45.90.28.0';
+export const NEXTDNS_DEFAULT_SECONDARY = '45.90.30.0';
 
 export interface WifiUpdate {
   ssid: string;
   password: string | null;
   maxDevices: number;
-  speedLimitMbps: number | null;
+  wifiStandard24g: WifiStandard24g;
   enabled: boolean;
   signalPercent: number;
   channel: string;
@@ -129,6 +301,14 @@ export const DNS_PRESETS: DnsPreset[] = [
     badge: 'عائلي',
   },
   {
+    id: 'cleanbrowsing_family',
+    name: 'CleanBrowsing',
+    primary: '185.228.168.168',
+    secondary: '185.228.169.168',
+    description: 'تصفية عائلية مشددة وآمنة للأطفال',
+    badge: 'حماية',
+  },
+  {
     id: 'opendns_family',
     name: 'OpenDNS Family',
     primary: '208.67.222.123',
@@ -152,6 +332,14 @@ export const DNS_PRESETS: DnsPreset[] = [
     description: 'حماية من التصيد والبرمجيات',
     badge: 'أمان',
   },
+  {
+    id: 'nextdns',
+    name: 'NextDNS',
+    primary: '45.90.28.0',
+    secondary: '45.90.30.0',
+    description: 'تصفية مخصصة وحظر إعلانات وتحليلات',
+    badge: 'احترافي',
+  },
 ];
 
 export interface RouterSnapshot {
@@ -162,16 +350,18 @@ export interface RouterSnapshot {
   primaryDns: string;
   secondaryDns: string;
   usageTodayMb: number;
-  isMockData: boolean;
   rxMb: number;
   txMb: number;
   capturedAtMs: number;
+  staticDhcpLeases?: StaticDhcpLease[];
+  macFilter?: MacFilterState;
 }
 
 export interface QuotaConfig {
   totalGb: number;
   remainingGb: number;
   daysLeftInCycle: number;
+  cycleStartDate?: string;
 }
 
 export const VODAFONE_PLANS_GB = [140, 200, 250, 400, 600, 1000];
@@ -191,7 +381,6 @@ export interface RouterConnectionSettings {
   gatewayIp: string;
   username: string;
   hasSavedPassword: boolean;
-  useDemoMode: boolean;
   themeMode: ThemeMode;
   amoledBlack: boolean;
   autoRefreshSeconds: number;
@@ -212,7 +401,8 @@ export const SUPPORTED_GATEWAY_IPS = [
   '10.0.0.1',
 ];
 
-export const APP_VERSION = '0.7.0';
+export const APP_NAME = 'مدير الشبكة';
+export const APP_VERSION = '1.0.0';
 
 export function evaluateDslHealth(dsl: DslInfo): DslHealthReport {
   const notes: string[] = [];
@@ -328,9 +518,12 @@ export function buildSupportReport(
     ? snapshot.status.wanIpMasked
     : snapshot.status.wanIp;
   return [
-    'تقرير حالة خط Vodafone Home DSL',
+    'تقرير حالة خط Vodafone Home DSL (مدير الشبكة)',
     `الموديل: ${snapshot.status.model}`,
     `الفيرموير: ${snapshot.status.firmware}`,
+    snapshot.status.hardwareVersion && snapshot.status.hardwareVersion !== '--'
+      ? `الهاردوير: ${snapshot.status.hardwareVersion}`
+      : null,
     `حالة الخط: ${snapshot.dsl.lineStatus} (${snapshot.dsl.modulation})`,
     `وقت التشغيل: ${snapshot.status.uptime}`,
     `التنزيل: ${snapshot.dsl.downstreamMbps} Mbps (أقصى: ${snapshot.dsl.maxDownstreamMbps} Mbps)`,
@@ -341,7 +534,119 @@ export function buildSupportReport(
     `DNS: ${snapshot.primaryDns} / ${snapshot.secondaryDns}`,
     `WAN IP: ${wan}`,
     `الأجهزة: ${online} متصل • ${blocked} محظور`,
-  ].join('\n');
+  ]
+    .filter((line): line is string => line !== null)
+    .join('\n');
+}
+
+export interface FirmwareCheckResult {
+  status: 'up_to_date_known' | 'older_than_known' | 'newer_than_known' | 'unknown';
+  installedVersion: string;
+  latestKnownReference: string;
+  title: string;
+  summary: string;
+}
+
+const LATEST_KNOWN_VDF_H188A_LABEL = 'V2.1.1P10_VDF';
+
+function parseH188aVdfVersionTuple(
+  raw: string,
+): [number, number, number, number, number] | null {
+  const m =
+    /V(\d+)\.(\d+)\.(\d+)(?:P(\d+))?(?:N(\d+))?/i.exec(raw.trim());
+  if (!m) return null;
+  return [
+    Number(m[1]) || 0,
+    Number(m[2]) || 0,
+    Number(m[3]) || 0,
+    Number(m[4]) || 0,
+    Number(m[5]) || 0,
+  ];
+}
+
+function compareTuples(
+  a: [number, number, number, number, number],
+  b: [number, number, number, number, number],
+): number {
+  for (let i = 0; i < 5; i++) {
+    if (a[i] !== b[i]) return a[i] - b[i];
+  }
+  return 0;
+}
+
+/**
+ * Compares the router's actual installed firmware version against verified
+ * Vodafone Egypt ZTE ZXHN H188A V2.1.1 reference builds.
+ * Note: Vodafone Egypt distributes H188A updates exclusively via TR-069 OTA;
+ * no public official download endpoint or firmware server API exists.
+ */
+export function evaluateRouterFirmware(
+  installedVersion: string,
+  model = 'ZTE ZXHN H188A',
+): FirmwareCheckResult {
+  const clean = installedVersion.trim();
+  const isVdf = /_VDF/i.test(clean);
+  const isH188a = /H188A/i.test(clean) || /H188A/i.test(model);
+
+  if (!clean || clean === '--') {
+    return {
+      status: 'unknown',
+      installedVersion: clean || 'غير معروف',
+      latestKnownReference: LATEST_KNOWN_VDF_H188A_LABEL,
+      title: 'اتصل بالراوتر لقراءة الإصدار الفعلي',
+      summary:
+        'لا توجد نسخة مرفوعة للتحميل العام؛ تحديثات فودافون تصل تلقائيًا للراوتر عبر TR-069.',
+    };
+  }
+
+  const installedTuple = parseH188aVdfVersionTuple(clean);
+  const latestRefTuple: [number, number, number, number, number] = [2, 1, 1, 10, 0];
+  const commonStableTuple: [number, number, number, number, number] = [2, 1, 1, 9, 3];
+
+  if (!isH188a || !installedTuple) {
+    return {
+      status: 'unknown',
+      installedVersion: clean,
+      latestKnownReference: isH188a ? LATEST_KNOWN_VDF_H188A_LABEL : 'غير محدد لهذا الموديل',
+      title: 'إصدار مخصص غير معروف رقميًا',
+      summary:
+        'تصل تحديثات فودافون للراوترات تلقائيًا عبر شبكة DSL (TR-069). عند وجود تقطيع أو مشاكل، تواصل مع دعم فودافون 16888.',
+    };
+  }
+
+  const cmpLatest = compareTuples(installedTuple, latestRefTuple);
+  if (cmpLatest > 0) {
+    return {
+      status: 'newer_than_known',
+      installedVersion: clean,
+      latestKnownReference: LATEST_KNOWN_VDF_H188A_LABEL,
+      title: 'أحدث من المرجع المعروف',
+      summary: `راوترك يعمل بإصدار أحدث (${clean}) من آخر إصدار مرجعي مسجّل. يستمر تحديث فودافون تلقائيًا عبر TR-069.`,
+    };
+  }
+
+  if (cmpLatest === 0 || compareTuples(installedTuple, commonStableTuple) >= 0) {
+    return {
+      status: 'up_to_date_known',
+      installedVersion: clean,
+      latestKnownReference: LATEST_KNOWN_VDF_H188A_LABEL,
+      title:
+        cmpLatest === 0
+          ? 'على أحدث إصدار مرجعي معروف'
+          : 'ضمن أحدث خط تحديثات V2.1.1 المعروف',
+      summary: isVdf
+        ? `الإصدار ${clean} ضمن خط تحديثات فودافون مصر المستقر (H188A V2.1.1P9–P10). لا توجد روابط تحميل رسمية عامة؛ تصل التحديثات تلقائيًا عبر TR-069.`
+        : `الإصدار ${clean} حديث. تصل التحديثات الرسمية تلقائيًا من مزود الخدمة عبر TR-069.`,
+    };
+  }
+
+  return {
+    status: 'older_than_known',
+    installedVersion: clean,
+    latestKnownReference: LATEST_KNOWN_VDF_H188A_LABEL,
+    title: 'توجد إصدارات أحدث معروفة من فودافون',
+    summary: `إصدارك الحالي (${clean}) أقدم من خط ${LATEST_KNOWN_VDF_H188A_LABEL}. أعد تشغيل الراوتر لإتاحة التحديث التلقائي عبر TR-069 أو اطلب تحديث السوفتوير من دعم فودافون (16888).`,
+  };
 }
 
 const utf8Encoder = new TextEncoder();

@@ -5,9 +5,14 @@ import {
   Pencil,
   Power,
   RefreshCw,
+  ShieldAlert,
+  ShieldCheck,
 } from 'lucide-react';
 import {
   ConnectedDevice,
+  DEVICE_CATEGORY_LABELS,
+  DeviceCategory,
+  MacFilterMode,
   NetworkValidators,
   QuotaConfig,
   VODAFONE_PLANS_GB,
@@ -45,7 +50,7 @@ function DialogShell({
       aria-modal="true"
     >
       <div
-        className="w-full max-w-[400px] rounded-[28px] bg-[var(--surface-container)] border border-[var(--card-border)] p-6 shadow-2xl tab-fade-in"
+        className="w-full max-w-[420px] rounded-[28px] bg-[var(--surface-container)] border border-[var(--card-border)] p-6 shadow-2xl tab-fade-in max-h-[90vh] overflow-y-auto"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex flex-col items-center text-center mb-4">
@@ -63,22 +68,38 @@ function DialogShell({
   );
 }
 
+const ALL_CATEGORIES: DeviceCategory[] = [
+  DeviceCategory.PHONE,
+  DeviceCategory.LAPTOP,
+  DeviceCategory.TV,
+  DeviceCategory.GAMING,
+  DeviceCategory.CAMERA,
+  DeviceCategory.PRINTER,
+  DeviceCategory.NETWORK,
+  DeviceCategory.IOT,
+  DeviceCategory.UNKNOWN,
+];
+
 export function RenameDeviceDialog({
   device,
   initialAlias,
+  initialCategory,
   onConfirm,
   onDismiss,
 }: {
   device: ConnectedDevice;
   initialAlias: string;
-  onConfirm: (alias: string) => void;
+  initialCategory: DeviceCategory;
+  onConfirm: (alias: string, category: DeviceCategory) => void;
   onDismiss: () => void;
 }) {
   const [alias, setAlias] = useState(initialAlias);
+  const [category, setCategory] = useState<DeviceCategory>(initialCategory);
+
   return (
     <DialogShell
       icon={<Pencil className="w-6 h-6" />}
-      title="تسمية الجهاز"
+      title="تسمية وتصنيف الجهاز"
       onDismiss={onDismiss}
       actions={
         <>
@@ -91,7 +112,7 @@ export function RenameDeviceDialog({
           </button>
           <button
             type="button"
-            onClick={() => onConfirm(alias)}
+            onClick={() => onConfirm(alias, category)}
             className="px-5 py-2 rounded-full text-[13px] font-bold bg-[var(--primary)] text-[var(--on-primary)] hover:opacity-90 cursor-pointer"
           >
             حفظ
@@ -117,9 +138,32 @@ export function RenameDeviceDialog({
         className="w-full h-12 rounded-[14px] bg-transparent border border-[var(--outline-variant)] focus:border-[var(--primary)] px-3.5 text-[14px] text-[var(--on-surface)] outline-none"
         autoFocus
       />
-      <p className="text-[11.5px] text-[var(--on-surface-variant)] mt-1">
+      <p className="text-[11.5px] text-[var(--on-surface-variant)] mt-1 mb-4">
         اتركه فارغًا للاستعادة • {alias.length}/40
       </p>
+
+      <label className="block text-[12px] font-medium text-[var(--on-surface-variant)] mb-2">
+        نوع الجهاز (مثل Fing)
+      </label>
+      <div className="flex flex-wrap gap-1.5">
+        {ALL_CATEGORIES.map((cat) => {
+          const selected = category === cat;
+          return (
+            <button
+              key={cat}
+              type="button"
+              onClick={() => setCategory(cat)}
+              className={`px-3 py-1.5 rounded-[10px] text-[12px] font-semibold border transition-colors cursor-pointer ${
+                selected
+                  ? 'bg-[var(--primary-container)] text-[var(--on-primary-container)] border-[var(--primary)]'
+                  : 'bg-transparent text-[var(--on-surface)] border-[var(--outline-variant)] hover:bg-[var(--surface-container-high)]'
+              }`}
+            >
+              {DEVICE_CATEGORY_LABELS[cat]}
+            </button>
+          );
+        })}
+      </div>
     </DialogShell>
   );
 }
@@ -221,11 +265,9 @@ export function ManualBlockMacDialog({
 }
 
 export function ReconnectWanDialog({
-  isMockData,
   onConfirm,
   onDismiss,
 }: {
-  isMockData: boolean;
   onConfirm: () => void;
   onDismiss: () => void;
 }) {
@@ -253,19 +295,16 @@ export function ReconnectWanDialog({
         </>
       }
     >
-      {isMockData
-        ? 'أنت في وضع المعاينة التجريبي. سيتم محاكاة تغيير عنوان WAN IP فقط.'
-        : 'سيتم فصل جلسة الإنترنت (PPPoE) وإعادة الاتصال خلال ~10 ثوانٍ للحصول على IP جديد دون إعادة تشغيل الراوتر بالكامل.'}
+      سيتم فصل جلسة الإنترنت (PPPoE) وإعادة الاتصال خلال ~10 ثوانٍ للحصول على IP
+      جديد دون إعادة تشغيل الراوتر بالكامل.
     </DialogShell>
   );
 }
 
 export function RebootRouterDialog({
-  isMockData,
   onConfirm,
   onDismiss,
 }: {
-  isMockData: boolean;
   onConfirm: () => void;
   onDismiss: () => void;
 }) {
@@ -293,9 +332,8 @@ export function RebootRouterDialog({
         </>
       }
     >
-      {isMockData
-        ? 'أنت في وضع المعاينة التجريبي. سيتم محاكاة إعادة التشغيل فقط.'
-        : 'سيتم فصل الإنترنت والواي فاي لمدة دقيقة إلى دقيقتين حتى يعيد الراوتر التشغيل.'}
+      سيتم فصل الإنترنت والواي فاي لمدة دقيقة إلى دقيقتين حتى يعيد الراوتر
+      التشغيل.
     </DialogShell>
   );
 }
@@ -315,6 +353,9 @@ export function QuotaEditorDialog({
   );
   const [daysText, setDaysText] = useState(
     String(initialQuota.daysLeftInCycle),
+  );
+  const [cycleStartDate, setCycleStartDate] = useState(
+    initialQuota.cycleStartDate ?? '',
   );
 
   const remNum = Number(remainingText);
@@ -353,6 +394,7 @@ export function QuotaEditorDialog({
                 totalGb,
                 remainingGb: remNum,
                 daysLeftInCycle: daysNum,
+                cycleStartDate,
               })
             }
             className="px-5 py-2 rounded-full text-[13px] font-bold bg-[var(--primary)] text-[var(--on-primary)] hover:opacity-90 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
@@ -363,7 +405,7 @@ export function QuotaEditorDialog({
       }
     >
       <p className="text-[12px] text-[var(--on-surface-variant)] mb-2">
-        اختر حجم باقة Vodafone Home DSL (GB):
+        اختر حجم الباقة الشهرية (GB):
       </p>
       <div className="flex flex-wrap gap-1.5 mb-4">
         {VODAFONE_PLANS_GB.map((plan) => {
@@ -409,7 +451,94 @@ export function QuotaEditorDialog({
           isError={!daysValid}
           supportingText={!daysValid ? 'أدخل رقمًا بين 0 و 31' : null}
         />
+        <div>
+          <label className="block text-[12px] font-medium text-[var(--on-surface-variant)] mb-1">
+            تاريخ بداية الدورة (اختياري — مثل Router Chef)
+          </label>
+          <input
+            type="date"
+            value={cycleStartDate}
+            onChange={(e) => setCycleStartDate(e.target.value)}
+            className="w-full h-12 rounded-[14px] bg-transparent border border-[var(--outline-variant)] focus:border-[var(--primary)] px-3.5 text-[13.5px] font-mono-tabular text-[var(--on-surface)] outline-none"
+          />
+        </div>
       </div>
+    </DialogShell>
+  );
+}
+
+export function MacFilterModeConfirmDialog({
+  targetMode,
+  allowedCount,
+  onConfirm,
+  onDismiss,
+}: {
+  targetMode: MacFilterMode;
+  allowedCount: number;
+  onConfirm: () => void;
+  onDismiss: () => void;
+}) {
+  const isWhitelist = targetMode === 'whitelist';
+  const emptyWhitelist = isWhitelist && allowedCount === 0;
+
+  return (
+    <DialogShell
+      icon={
+        isWhitelist ? (
+          <ShieldAlert className="w-7 h-7 text-[var(--warning)]" />
+        ) : (
+          <ShieldCheck className="w-7 h-7 text-[var(--primary)]" />
+        )
+      }
+      title={
+        isWhitelist
+          ? 'تفعيل وضع المسموح فقط (Whitelist)؟'
+          : targetMode === 'blacklist'
+            ? 'التحويل إلى وضع قائمة الحظر؟'
+            : 'تعطيل تصفية الـ MAC؟'
+      }
+      onDismiss={onDismiss}
+      actions={
+        <>
+          <button
+            type="button"
+            onClick={onDismiss}
+            className="px-4 py-2 rounded-full text-[13px] font-semibold text-[var(--on-surface-variant)] hover:bg-[var(--surface-container-high)] cursor-pointer"
+          >
+            إلغاء
+          </button>
+          <button
+            type="button"
+            disabled={emptyWhitelist}
+            onClick={onConfirm}
+            className="px-5 py-2 rounded-full text-[13px] font-bold bg-[var(--primary)] text-[var(--on-primary)] hover:opacity-90 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+          >
+            تأكيد التفعيل
+          </button>
+        </>
+      }
+    >
+      {isWhitelist ? (
+        emptyWhitelist ? (
+          <p className="text-[var(--error)] font-semibold">
+            لا يمكن تفعيل وضع المسموح فقط والقائمة فارغة! أضف عنوان MAC جهازك
+            الحالي (أو كل الأجهزة المتصلة) أولًا حتى لا ينقطع اتصالك بالراوتر.
+          </p>
+        ) : (
+          <p>
+            سيسمح الراوتر فقط لـ <strong>{allowedCount}</strong> عنوان MAC مضاف
+            بالقائمة، وسيتم فصل أي جهاز آخر فورًا حتى لو كان يعرف كلمة سر الواي
+            فاي. تأكد من وجود جهازك الحالي ضمن القائمة.
+          </p>
+        )
+      ) : targetMode === 'blacklist' ? (
+        <p>
+          سيسمح الراوتر بجميع الأجهزة ويحظر فقط العناوين المسجلة في قائمة MAC
+          Filter بالراوتر ({allowedCount} عنوان).
+        </p>
+      ) : (
+        <p>سيتم إيقاف تصفية الـ MAC والسماح لأي جهاز يملك كلمة سر الواي فاي.</p>
+      )}
     </DialogShell>
   );
 }

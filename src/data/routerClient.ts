@@ -1,4 +1,5 @@
 import {
+  MacFilterMode,
   RouterSnapshot,
   RouterStatus,
   WifiUpdate,
@@ -24,6 +25,15 @@ export interface RouterClient {
   setDeviceBlocked(
     macAddress: string,
     blocked: boolean,
+  ): Promise<RouterResult<void>>;
+  setMacFilterMode(mode: MacFilterMode): Promise<RouterResult<void>>;
+  addMacFilterEntry(
+    macAddress: string,
+    name?: string,
+  ): Promise<RouterResult<void>>;
+  removeMacFilterEntry(
+    macAddress: string,
+    viewName?: string,
   ): Promise<RouterResult<void>>;
   reconnectWan(): Promise<RouterResult<void>>;
   reboot(): Promise<RouterResult<void>>;

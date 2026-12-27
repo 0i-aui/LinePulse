@@ -1,6 +1,5 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
-  Activity,
   AlertTriangle,
   ArrowDown,
   ArrowUp,
@@ -8,12 +7,17 @@ import {
   Clock,
   Copy,
   Database,
+  Eye,
+  EyeOff,
   Gauge,
+  Globe,
   Info,
+  MessageCircle,
   Power,
   RefreshCw,
   Router,
   Settings,
+  ShieldAlert,
   Signal,
   Smartphone,
   Wifi,
@@ -21,13 +25,23 @@ import {
 import {
   buildSupportReport,
   computeQuotaMetrics,
+  DailyUsageEntry,
+  DslBaselineSnapshot,
   evaluateDslHealth,
+  evaluateRouterFirmware,
   LineHistoryPoint,
+  NetworkValidators,
   QuotaConfig,
   recommendedVodafoneTier,
+  RouterConnectionSettings,
   RouterSnapshot,
+  SUPPORTED_GATEWAY_IPS,
 } from '../../data/routerModels';
-import { NetworkDiagnostics } from '../../data/networkDiagnostics';
+import {
+  DailyUsageChartCard,
+  DslBeforeAfterCard,
+} from './OverviewExtras';
+import { NetworkDiagnostics, PublicIpInfo } from '../../data/networkDiagnostics';
 import {
   AlertBanner,
   ElevatedSectionCard,
@@ -37,6 +51,7 @@ import {
   HealthScoreRing,
   InfoRow,
   LineTrendSparkline,
+  LtrTextField,
   QuickActionTile,
   SpeedGaugeCard,
   StatusPill,
@@ -45,11 +60,35 @@ import {
 
 interface OverviewTabProps {
   snapshot: RouterSnapshot | null;
+  connectionSettings: RouterConnectionSettings;
   lineHistory: LineHistoryPoint[];
+  dailyUsage: DailyUsageEntry[];
+  dslBaseline: DslBaselineSnapshot | null;
   quota: QuotaConfig;
   isLoading: boolean;
+  isBusy: boolean;
   loadError: string | null;
   hideSensitiveInfo: boolean;
+  newDevicesCount: number;
+  publicIpInfo: PublicIpInfo | null;
+  publicIpError: string | null;
+  isLoadingPublicIp: boolean;
+  testResultMessage: string | null;
+  testResultIsSuccess: boolean | null;
+  onRefreshPublicIp: () => void;
+  onConnectFromHome: (
+    gatewayIp: string,
+    username: string,
+    newPassword: string | null,
+  ) => void;
+  onTestFromHome: (
+    gatewayIp: string,
+    username: string,
+    typedPassword: string | null,
+  ) => void;
+  onSaveDslBaseline: (label: string) => void;
+  onClearDslBaseline: () => void;
+  onClearDailyUsage: () => void;
   onCopiedMessage: (msg: string) => void;
   onRetry: () => void;
   onEditQuota: () => void;
@@ -62,11 +101,27 @@ interface OverviewTabProps {
 
 export function OverviewTab({
   snapshot,
+  connectionSettings,
   lineHistory,
+  dailyUsage,
+  dslBaseline,
   quota,
   isLoading,
+  isBusy,
   loadError,
   hideSensitiveInfo,
+  newDevicesCount,
+  publicIpInfo,
+  publicIpError,
+  isLoadingPublicIp,
+  testResultMessage,
+  testResultIsSuccess,
+  onRefreshPublicIp,
+  onConnectFromHome,
+  onTestFromHome,
+  onSaveDslBaseline,
+  onClearDslBaseline,
+  onClearDailyUsage,
   onCopiedMessage,
   onRetry,
   onEditQuota,
@@ -89,22 +144,14 @@ export function OverviewTab({
 
   return (
     <div className="space-y-3.5 pb-6">
-      {snapshot?.isMockData && (
-        <AlertBanner
-          icon={Info}
-          title="وضع المعاينة التجريبي"
-          message="البيانات المعروضة تجريبية. للاتصال براوتر فودافون الحقيقي افتح الإعدادات."
-          backgroundColor="var(--warning-container)"
-          color="var(--on-warning-container)"
-          action={
-            <button
-              type="button"
-              onClick={onOpenSettings}
-              className="px-3 py-1.5 rounded-full text-[12.5px] font-bold hover:bg-black/5 cursor-pointer whitespace-nowrap"
-            >
-              إعدادات
-            </button>
-          }
+      {!snapshot && (
+        <ConnectionSetupCard
+          connectionSettings={connectionSettings}
+          isBusy={isBusy}
+          testResultMessage={testResultMessage}
+          testResultIsSuccess={testResultIsSuccess}
+          onConnect={onConnectFromHome}
+          onTest={onTestFromHome}
         />
       )}
 
@@ -119,7 +166,7 @@ export function OverviewTab({
             <button
               type="button"
               onClick={onRetry}
-              disabled={isLoading}
+              disabled={isLoading || isBusy}
               className="px-4 py-2 rounded-full bg-[var(--error)] text-[var(--on-error)] text-[13px] font-bold cursor-pointer disabled:opacity-50"
             >
               إعادة المحاولة
@@ -135,12 +182,36 @@ export function OverviewTab({
         </div>
       )}
 
+      {newDevicesCount > 0 && snapshot && (
+        <AlertBanner
+          icon={ShieldAlert}
+          title={`تنبيه: ${newDevicesCount} جهاز جديد متصل بشبكتك`}
+          message="تم رصد أجهزة جديدة غير مضافة لقائمة الموثوقين. افتح تبويب الأجهزة للمراجعة."
+          backgroundColor="var(--warning-container)"
+          color="var(--on-warning-container)"
+          action={
+            <button
+              type="button"
+              onClick={onOpenDevices}
+              className="px-3 py-1.5 rounded-full text-[12.5px] font-bold hover:bg-black/5 cursor-pointer whitespace-nowrap"
+            >
+              مراجعة
+            </button>
+          }
+        />
+      )}
+
       {snapshot && (
         <OverviewContent
           snapshot={snapshot}
           lineHistory={lineHistory}
+          dailyUsage={dailyUsage}
+          dslBaseline={dslBaseline}
           quota={quota}
           hideSensitiveInfo={hideSensitiveInfo}
+          onSaveDslBaseline={onSaveDslBaseline}
+          onClearDslBaseline={onClearDslBaseline}
+          onClearDailyUsage={onClearDailyUsage}
           onCopiedMessage={onCopiedMessage}
           onEditQuota={onEditQuota}
           onOpenSettings={onOpenSettings}
@@ -150,15 +221,264 @@ export function OverviewTab({
           onRebootClick={onRebootClick}
         />
       )}
+
+      {/* Real Public IP & ISP Card */}
+      <PublicIpCard
+        info={publicIpInfo}
+        error={publicIpError}
+        isLoading={isLoadingPublicIp}
+        hideSensitiveInfo={hideSensitiveInfo}
+        onRefresh={onRefreshPublicIp}
+        onCopiedMessage={onCopiedMessage}
+      />
     </div>
+  );
+}
+
+function ConnectionSetupCard({
+  connectionSettings,
+  isBusy,
+  testResultMessage,
+  testResultIsSuccess,
+  onConnect,
+  onTest,
+}: {
+  connectionSettings: RouterConnectionSettings;
+  isBusy: boolean;
+  testResultMessage: string | null;
+  testResultIsSuccess: boolean | null;
+  onConnect: (
+    gatewayIp: string,
+    username: string,
+    newPassword: string | null,
+  ) => void;
+  onTest: (
+    gatewayIp: string,
+    username: string,
+    typedPassword: string | null,
+  ) => void;
+}) {
+  const [gatewayIp, setGatewayIp] = useState(connectionSettings.gatewayIp);
+  const [username, setUsername] = useState(connectionSettings.username);
+  const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+
+  const gatewayValid = NetworkValidators.isSupportedGatewayIp(gatewayIp);
+
+  return (
+    <ElevatedSectionCard title="اتصال براوتر H188A" icon={Router}>
+      <p className="text-[12.5px] text-[var(--on-surface-variant)] leading-[19px] mb-3">
+        أدخل بيانات الدخول الخاصة براوترك لقراءة حالة الخط والأجهزة وإدارة الواي
+        فاي بشكل مباشر وحقيقي. تُحفظ كلمة السر في الذاكرة فقط أثناء الجلسة.
+      </p>
+
+      <div className="space-y-3">
+        <div>
+          <label className="block text-[12px] font-medium text-[var(--on-surface-variant)] mb-1.5">
+            عنوان الراوتر (Gateway IP)
+          </label>
+          <div className="flex flex-wrap gap-1.5">
+            {SUPPORTED_GATEWAY_IPS.map((presetIp) => {
+              const selected = gatewayIp.trim() === presetIp;
+              return (
+                <button
+                  key={presetIp}
+                  type="button"
+                  onClick={() => setGatewayIp(presetIp)}
+                  className={`px-3 py-1.5 rounded-[10px] font-mono-tabular text-[12px] font-semibold border transition-colors cursor-pointer ${
+                    selected
+                      ? 'bg-[var(--primary-container)] text-[var(--on-primary-container)] border-[var(--primary)]'
+                      : 'bg-transparent text-[var(--on-surface)] border-[var(--outline-variant)] hover:bg-[var(--surface-container-high)]'
+                  }`}
+                >
+                  {presetIp}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <LtrTextField
+          value={username}
+          onChange={setUsername}
+          label="اسم المستخدم (مثل vodafone أو admin)"
+        />
+
+        <LtrTextField
+          value={password}
+          onChange={setPassword}
+          label="كلمة سر الراوتر"
+          type={showPassword ? 'text' : 'password'}
+          trailing={
+            <button
+              type="button"
+              aria-label={showPassword ? 'إخفاء كلمة السر' : 'إظهار كلمة السر'}
+              onClick={() => setShowPassword((v) => !v)}
+              className="w-9 h-9 rounded-full flex items-center justify-center text-[var(--on-surface-variant)] hover:bg-[var(--surface-container-high)] cursor-pointer"
+            >
+              {showPassword ? (
+                <EyeOff className="w-4 h-4" />
+              ) : (
+                <Eye className="w-4 h-4" />
+              )}
+            </button>
+          }
+        />
+
+        {testResultMessage && (
+          <AlertBanner
+            icon={testResultIsSuccess ? CheckCircle2 : AlertTriangle}
+            title={
+              testResultIsSuccess ? 'نجح اختبار الاتصال' : 'فشل اختبار الاتصال'
+            }
+            message={testResultMessage}
+            backgroundColor={
+              testResultIsSuccess
+                ? 'var(--tertiary-container)'
+                : 'var(--error-container)'
+            }
+            color={
+              testResultIsSuccess
+                ? 'var(--on-tertiary-container)'
+                : 'var(--on-error-container)'
+            }
+          />
+        )}
+
+        <div className="flex items-center gap-2 pt-0.5">
+          <button
+            type="button"
+            disabled={isBusy || !gatewayValid || !password.trim()}
+            onClick={() => {
+              onConnect(gatewayIp.trim(), username.trim(), password);
+              setPassword('');
+            }}
+            className="flex-1 h-12 rounded-full bg-[var(--primary)] text-[var(--on-primary)] text-[14px] font-bold hover:opacity-92 disabled:opacity-40 cursor-pointer"
+          >
+            اتصال بالراوتر
+          </button>
+          <button
+            type="button"
+            disabled={isBusy || !gatewayValid || !password.trim()}
+            onClick={() => onTest(gatewayIp.trim(), username.trim(), password)}
+            className="px-5 h-12 rounded-full border border-[var(--outline)] text-[13.5px] font-semibold text-[var(--on-surface)] hover:bg-[var(--surface-container-high)] disabled:opacity-40 cursor-pointer"
+          >
+            اختبار الاتصال
+          </button>
+        </div>
+
+        <div className="rounded-[14px] bg-[var(--surface-container-high)] px-3 py-2.5 flex items-start gap-2 text-[11.5px] text-[var(--on-surface-variant)] leading-[18px]">
+          <Info className="w-4 h-4 mt-0.5 shrink-0 text-[var(--primary)]" />
+          <span>
+            ملاحظة: يجب تشغيل مدير الشبكة داخل نفس شبكة الواي فاي المنزلية
+            للوصول إلى عنوان الراوتر المحلي (مثل 192.168.1.1). أدوات التشخيص
+            الخارجية (اختبار السرعة، استعلام DNS، فحص IP العام) تعمل في كل
+            الأوقات.
+          </span>
+        </div>
+      </div>
+    </ElevatedSectionCard>
+  );
+}
+
+function PublicIpCard({
+  info,
+  error,
+  isLoading,
+  hideSensitiveInfo,
+  onRefresh,
+  onCopiedMessage,
+}: {
+  info: PublicIpInfo | null;
+  error: string | null;
+  isLoading: boolean;
+  hideSensitiveInfo: boolean;
+  onRefresh: () => void;
+  onCopiedMessage: (msg: string) => void;
+}) {
+  const maskedIp = info
+    ? info.ip
+        .split('.')
+        .map((part, idx, arr) =>
+          arr.length === 4 && (idx === 1 || idx === 2) ? '***' : part,
+        )
+        .join('.')
+    : '—';
+
+  return (
+    <ElevatedSectionCard
+      title="معلومات الاتصال الخارجي (ISP)"
+      icon={Globe}
+      trailing={
+        <button
+          type="button"
+          onClick={onRefresh}
+          disabled={isLoading}
+          aria-label="تحديث عنوان IP العام"
+          className="w-9 h-9 rounded-full flex items-center justify-center text-[var(--on-surface-variant)] hover:bg-[var(--surface-container-high)] disabled:opacity-50 cursor-pointer"
+        >
+          <RefreshCw
+            className={`w-4 h-4 ${isLoading ? 'animate-spin text-[var(--primary)]' : ''}`}
+          />
+        </button>
+      }
+    >
+      {error && !info ? (
+        <div className="text-[12.5px] text-[var(--error)]">{error}</div>
+      ) : info ? (
+        <div>
+          <div className="flex items-center justify-between gap-2 pb-2 mb-1 border-b border-[var(--outline-variant)]/60">
+            <span className="text-[12.5px] text-[var(--on-surface-variant)]">
+              IP العام
+            </span>
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span
+                dir="ltr"
+                className="font-mono-tabular text-[13.5px] font-bold text-[var(--on-surface)] truncate"
+              >
+                {hideSensitiveInfo ? maskedIp : info.ip}
+              </span>
+              <button
+                type="button"
+                aria-label="نسخ IP العام"
+                onClick={async () => {
+                  await NetworkDiagnostics.copyToClipboard(info.ip);
+                  onCopiedMessage('تم نسخ IP العام');
+                }}
+                className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--on-surface-variant)] hover:bg-[var(--surface-container-high)] cursor-pointer shrink-0"
+              >
+                <Copy className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+          <InfoRow label="مزود الخدمة (ISP)" value={info.isp} />
+          {info.asn && <InfoRow label="الشبكة (ASN)" value={info.asn} ltrValue />}
+          {(info.city || info.country) && (
+            <InfoRow
+              label="الموقع التقريبي"
+              value={[info.city, info.country].filter(Boolean).join('، ')}
+            />
+          )}
+        </div>
+      ) : (
+        <div className="text-[12.5px] text-[var(--on-surface-variant)]">
+          جارٍ جلب معلومات الاتصال الخارجي…
+        </div>
+      )}
+    </ElevatedSectionCard>
   );
 }
 
 function OverviewContent({
   snapshot,
   lineHistory,
+  dailyUsage,
+  dslBaseline,
   quota,
   hideSensitiveInfo,
+  onSaveDslBaseline,
+  onClearDslBaseline,
+  onClearDailyUsage,
   onCopiedMessage,
   onEditQuota,
   onOpenSettings,
@@ -169,8 +489,13 @@ function OverviewContent({
 }: {
   snapshot: RouterSnapshot;
   lineHistory: LineHistoryPoint[];
+  dailyUsage: DailyUsageEntry[];
+  dslBaseline: DslBaselineSnapshot | null;
   quota: QuotaConfig;
   hideSensitiveInfo: boolean;
+  onSaveDslBaseline: (label: string) => void;
+  onClearDslBaseline: () => void;
+  onClearDailyUsage: () => void;
   onCopiedMessage: (msg: string) => void;
   onEditQuota: () => void;
   onOpenSettings: () => void;
@@ -237,10 +562,10 @@ function OverviewContent({
         <div className="relative z-10">
           <div className="flex items-center justify-between gap-2">
             <StatusPill
-              text={snapshot.isMockData ? 'وضع المعاينة' : 'متصل بالراوتر'}
+              text="متصل بالراوتر"
               backgroundColor="rgba(255,255,255,0.12)"
               color="#FFFFFF"
-              dotColor={snapshot.isMockData ? '#FBBF24' : 'var(--online-dot)'}
+              dotColor="var(--online-dot)"
             />
             <div className="flex items-center gap-1.5 text-white/85">
               <Clock className="w-3.5 h-3.5 text-white/70" />
@@ -397,15 +722,42 @@ function OverviewContent({
             }}
           />
         </div>
-        <div className="mt-2.5 flex items-center justify-between text-[12px] gap-2">
+        <div className="mt-2.5 flex flex-wrap items-center justify-between text-[12px] gap-2">
           <span className="font-semibold text-[var(--on-surface)]">
             المسموح يوميًا: {formatDecimal1(dailyBudgetGb)} GB
           </span>
           <span className="text-[var(--on-surface-variant)]">
             باقي {quota.daysLeftInCycle} يوم للتجديد
+            {quota.cycleStartDate ? ` • بدأ ${quota.cycleStartDate}` : ''}
           </span>
         </div>
+        <a
+          href={NetworkDiagnostics.buildWhatsAppShareUrl(
+            buildSupportReport(snapshot, hideSensitiveInfo),
+          )}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="mt-3 w-full h-10 rounded-full border border-[var(--outline-variant)] text-[12.5px] font-semibold text-[var(--on-surface)] flex items-center justify-center gap-1.5 hover:bg-[var(--surface-container-high)]"
+        >
+          <MessageCircle className="w-4 h-4 text-[var(--tertiary)]" />
+          <span>مشاركة تقرير الخط عبر واتساب</span>
+        </a>
       </ElevatedSectionCard>
+
+      {/* Daily Usage Bar Chart */}
+      <DailyUsageChartCard
+        entries={dailyUsage}
+        dailyBudgetGb={dailyBudgetGb}
+        onClearUsage={onClearDailyUsage}
+      />
+
+      {/* Before / After DSL Line Compare */}
+      <DslBeforeAfterCard
+        dsl={snapshot.dsl}
+        baseline={dslBaseline}
+        onSaveBaseline={onSaveDslBaseline}
+        onClearBaseline={onClearDslBaseline}
+      />
 
       {/* DSL Health Score & Diagnostics */}
       <ElevatedSectionCard
@@ -604,7 +956,28 @@ function OverviewContent({
           </div>
         )}
 
-        <InfoRow label="DNS الأساسي" value={snapshot.primaryDns} ltrValue />
+        <div className="flex items-center justify-between gap-2 py-[5px]">
+          <span className="text-[13px] text-[var(--on-surface-variant)] whitespace-nowrap">
+            DNS الأساسي
+          </span>
+          <div className="flex items-center gap-1.5 min-w-0">
+            {(snapshot.primaryDns.startsWith('45.90.28.') ||
+              snapshot.primaryDns.startsWith('45.90.30.')) && (
+              <StatusPill
+                text="NextDNS"
+                backgroundColor="var(--tertiary-container)"
+                color="var(--on-tertiary-container)"
+                monospace
+              />
+            )}
+            <span
+              dir="ltr"
+              className="font-mono-tabular text-[13px] font-medium text-[var(--on-surface)] truncate"
+            >
+              {snapshot.primaryDns}
+            </span>
+          </div>
+        </div>
         <InfoRow
           label="استهلاك الجلسة"
           value={formatUsage(snapshot.usageTodayMb)}
@@ -631,7 +1004,58 @@ function OverviewContent({
         }
       >
         <InfoRow label="الموديل" value={snapshot.status.model} ltrValue />
-        <InfoRow label="الفيرموير" value={snapshot.status.firmware} ltrValue />
+        <div className="flex items-center justify-between gap-2 py-[5px]">
+          <span className="text-[13px] text-[var(--on-surface-variant)] whitespace-nowrap">
+            الفيرموير
+          </span>
+          <div className="flex items-center gap-1.5 min-w-0">
+            {(() => {
+              const fw = evaluateRouterFirmware(
+                snapshot.status.firmware,
+                snapshot.status.model,
+              );
+              if (fw.status === 'unknown') return null;
+              const isOlder = fw.status === 'older_than_known';
+              return (
+                <StatusPill
+                  text={isOlder ? 'إصدار أقدم' : 'محدّث'}
+                  backgroundColor={
+                    isOlder
+                      ? 'var(--warning-container)'
+                      : 'var(--tertiary-container)'
+                  }
+                  color={
+                    isOlder
+                      ? 'var(--on-warning-container)'
+                      : 'var(--on-tertiary-container)'
+                  }
+                />
+              );
+            })()}
+            <span
+              dir="ltr"
+              className="font-mono-tabular text-[12px] font-medium text-[var(--on-surface)] truncate"
+            >
+              {snapshot.status.firmware}
+            </span>
+          </div>
+        </div>
+        {snapshot.status.hardwareVersion &&
+          snapshot.status.hardwareVersion !== '--' && (
+            <InfoRow
+              label="الهاردوير"
+              value={snapshot.status.hardwareVersion}
+              ltrValue
+            />
+          )}
+        {snapshot.status.bootVersion &&
+          snapshot.status.bootVersion !== '--' && (
+            <InfoRow
+              label="Bootloader"
+              value={snapshot.status.bootVersion}
+              ltrValue
+            />
+          )}
         <InfoRow label="حالة الخط" value={snapshot.dsl.lineStatus} ltrValue />
         <InfoRow
           label="السيريال"
