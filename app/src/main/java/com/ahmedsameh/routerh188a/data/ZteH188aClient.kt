@@ -21,6 +21,12 @@ class ZteH188aClient(
     private val password: String,
 ) : RouterClient {
 
+    init {
+        require(RouterConnectionSettings.isSupportedGatewayIp(gatewayIp)) {
+            "عنوان الراوتر غير مدعوم. اختر عنوانًا من العناوين المتاحة في الإعدادات."
+        }
+    }
+
     private val mutex = Mutex()
     private val cookies = linkedMapOf<String, String>()
     private var isLoggedIn = false
@@ -322,7 +328,8 @@ class ZteH188aClient(
             requestMethod = "GET"
             connectTimeout = CONNECT_TIMEOUT_MS
             readTimeout = READ_TIMEOUT_MS
-            instanceFollowRedirects = true
+            // Never forward the in-memory router session cookie to a redirect target.
+            instanceFollowRedirects = false
             setRequestProperty("Accept", "application/xml, text/html, */*")
             attachCookies(this)
         }
@@ -339,7 +346,8 @@ class ZteH188aClient(
             doOutput = true
             connectTimeout = CONNECT_TIMEOUT_MS
             readTimeout = READ_TIMEOUT_MS
-            instanceFollowRedirects = true
+            // Never forward the in-memory router session cookie to a redirect target.
+            instanceFollowRedirects = false
             setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
             setRequestProperty("X-Requested-With", "XMLHttpRequest")
             setFixedLengthStreamingMode(bytes.size)

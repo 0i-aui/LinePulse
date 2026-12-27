@@ -63,6 +63,9 @@ object ZteH188aParser {
     }
 
     fun parseLoginResult(body: String): LoginResult {
+        if (body.isBlank()) {
+            return LoginResult.Error("الراوتر لم يُرجع استجابة لتسجيل الدخول.")
+        }
         val params = parseFlatParams(body)
         val needRefresh = params["login_need_refresh"]?.trim() ?: extractXmlTag(body, "login_need_refresh")
         val loginLock = params["login_lock"]?.trim()

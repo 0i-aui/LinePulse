@@ -131,6 +131,19 @@ class ZteH188aParserTest {
     }
 
     @Test
+    fun parseLoginResult_rejectsEmptyResponse() {
+        assertTrue(ZteH188aParser.parseLoginResult("   ") is ZteH188aParser.LoginResult.Error)
+    }
+
+    @Test
+    fun supportedGatewayIp_matchesCleartextAllowlist() {
+        assertTrue(com.ahmedsameh.routerh188a.data.RouterConnectionSettings.isSupportedGatewayIp("192.168.1.1"))
+        assertTrue(com.ahmedsameh.routerh188a.data.RouterConnectionSettings.isSupportedGatewayIp("10.0.0.1"))
+        assertTrue(!com.ahmedsameh.routerh188a.data.RouterConnectionSettings.isSupportedGatewayIp("192.168.1.99"))
+        assertTrue(!com.ahmedsameh.routerh188a.data.RouterConnectionSettings.isSupportedGatewayIp("router.local"))
+    }
+
+    @Test
     fun parseActionResult_detectsSuccErrorAndSessionTimeout() {
         val succ = "<ajax_response_xml_root><IF_ERRORSTR>SUCC</IF_ERRORSTR></ajax_response_xml_root>"
         assertEquals(ZteH188aParser.ActionResult.Success, ZteH188aParser.parseActionResult(succ))
