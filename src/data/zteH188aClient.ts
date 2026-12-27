@@ -17,6 +17,13 @@ interface ProxyResponse {
   error?: string;
 }
 
+const SAFE_VIEW_NAME_RE = /^[A-Za-z0-9._:-]{1,64}$/;
+
+function sanitizeViewName(value?: string): string | null {
+  const trimmed = value?.trim() ?? '';
+  return SAFE_VIEW_NAME_RE.test(trimmed) ? trimmed : null;
+}
+
 /**
  * Real HTTP client for Vodafone ZTE ZXHN H188A (H188A V2.1.1P9N3_VDF).
  *
@@ -351,9 +358,10 @@ export class ZteH188aClient implements RouterClient {
       if (hostName.trim()) {
         fields.HostName = hostName.trim().slice(0, 32);
       }
-      if (viewName) {
-        fields.ViewName = viewName;
-        fields._InstID = viewName;
+      const cleanViewName = sanitizeViewName(viewName);
+      if (cleanViewName) {
+        fields.ViewName = cleanViewName;
+        fields._InstID = cleanViewName;
       }
       await this.postMenuDataWithRetry('lan_dhcp_t.lua', fields);
       return { ok: true, value: undefined };
@@ -365,14 +373,15 @@ export class ZteH188aClient implements RouterClient {
   async deleteStaticDhcpLease(viewName: string): Promise<RouterResult<void>> {
     try {
       this.assertSupportedGateway();
-      if (!viewName.trim()) {
+      const cleanViewName = sanitizeViewName(viewName);
+      if (!cleanViewName) {
         return { ok: false, error: 'تعذر تحديد السجل المطلوب حذفه.' };
       }
       await this.ensureLoggedIn();
       await this.postMenuDataWithRetry('lan_dhcp_t.lua', {
         IF_ACTION: 'Delete',
-        ViewName: viewName.trim(),
-        _InstID: viewName.trim(),
+        ViewName: cleanViewName,
+        _InstID: cleanViewName,
       });
       return { ok: true, value: undefined };
     } catch (err) {
@@ -521,9 +530,10 @@ export class ZteH188aClient implements RouterClient {
         fields.Name = cleanName;
         fields.HostName = cleanName;
       }
-      if (existingViews[0]) {
-        fields.ViewName = existingViews[0];
-        fields._InstID = existingViews[0];
+      const firstExistingView = sanitizeViewName(existingViews[0]);
+      if (firstExistingView) {
+        fields.ViewName = firstExistingView;
+        fields._InstID = firstExistingView;
       }
       await this.postMenuDataWithRetry('wlan_mac_filter_t.lua', fields);
       return { ok: true, value: undefined };
@@ -545,7 +555,11 @@ export class ZteH188aClient implements RouterClient {
       await this.ensureLoggedIn();
       let views: string[] = [];
       if (viewName?.trim()) {
-        views = [viewName.trim()];
+        const cleanView = sanitizeViewName(viewName);
+        if (!cleanView) {
+          return { ok: false, error: 'معرّف السجل غير صالح.' };
+        }
+        views = [cleanView];
       } else {
         let macFilterXml = '';
         try {
@@ -556,7 +570,9 @@ export class ZteH188aClient implements RouterClient {
         views = ZteH188aParser.findAllMacFilterViewNames(
           macFilterXml,
           normalizedMac,
-        );
+        )
+          .map((v) => sanitizeViewName(v))
+          .filter((v): v is string => v !== null);
       }
       if (views.length === 0) {
         return {

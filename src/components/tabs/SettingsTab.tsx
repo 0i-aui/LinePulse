@@ -122,7 +122,7 @@ export function SettingsTab({
   }, [connectionSettings.gatewayIp, connectionSettings.username]);
 
   const gatewayValid = NetworkValidators.isSupportedGatewayIp(gatewayIp);
-  const targetIp = NetworkValidators.isValidIpv4(gatewayIp.trim())
+  const targetIp = NetworkValidators.isSupportedGatewayIp(gatewayIp.trim())
     ? gatewayIp.trim()
     : DEFAULT_GATEWAY_IP;
 

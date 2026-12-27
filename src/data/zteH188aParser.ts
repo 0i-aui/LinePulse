@@ -122,11 +122,20 @@ export const ZteH188aParser = {
   },
 
   parseFlatParams(xml: string): Record<string, string> {
-    const merged: Record<string, string> = {};
+    const merged: Record<string, string> = Object.create(null);
     paraPairRegex.lastIndex = 0;
     let match: RegExpExecArray | null;
     while ((match = paraPairRegex.exec(xml)) !== null) {
-      merged[match[1].trim()] = decodeXmlEntities(match[2].trim());
+      const key = match[1].trim();
+      if (
+        !key ||
+        key === '__proto__' ||
+        key === 'constructor' ||
+        key === 'prototype'
+      ) {
+        continue;
+      }
+      merged[key] = decodeXmlEntities(match[2].trim());
     }
     return merged;
   },

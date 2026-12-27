@@ -155,7 +155,17 @@ const SECURITY_SCAN_PORTS: Array<{
   },
 ];
 
+const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const COOKIE_NAME_RE = /^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,64}$/;
+const FORM_KEY_RE = /^[A-Za-z0-9_.-]{1,64}$/;
+const MAX_COOKIES_PER_SESSION = 24;
+const MAX_COOKIE_VALUE_LEN = 4096;
+const MAX_PUBLIC_IP_BYTES = 64 * 1024;
+const MAX_DNS_RECORDS = 32;
+const MAX_DNS_RECORD_LEN = 512;
+
 interface RouterSession {
+  gatewayIp: string;
   cookies: Map<string, string>;
   lastUsedAt: number;
 }
@@ -169,17 +179,26 @@ function pruneSessions(): void {
       sessions.delete(id);
     }
   }
+  // Evict cookie-empty sessions first so anonymous root probes cannot drop active logins
   while (sessions.size >= MAX_SESSIONS) {
-    let oldestKey: string | null = null;
-    let oldestTime = Infinity;
+    let victimKey: string | null = null;
+    let victimTime = Infinity;
     for (const [id, session] of sessions.entries()) {
-      if (session.lastUsedAt < oldestTime) {
-        oldestTime = session.lastUsedAt;
-        oldestKey = id;
+      if (session.cookies.size === 0 && session.lastUsedAt < victimTime) {
+        victimTime = session.lastUsedAt;
+        victimKey = id;
       }
     }
-    if (!oldestKey) break;
-    sessions.delete(oldestKey);
+    if (!victimKey) {
+      for (const [id, session] of sessions.entries()) {
+        if (session.lastUsedAt < victimTime) {
+          victimTime = session.lastUsedAt;
+          victimKey = id;
+        }
+      }
+    }
+    if (!victimKey) break;
+    sessions.delete(victimKey);
   }
 }
 
@@ -187,29 +206,51 @@ function getBearerToken(req: Request): string | null {
   const header = req.headers.authorization;
   if (!header || !header.startsWith('Bearer ')) return null;
   const token = header.slice('Bearer '.length).trim();
-  return /^[a-f0-9]{48}$/.test(token) ? token : null;
+  return /^[a-f0-9]{64}$/.test(token) ? token : null;
 }
 
-function getOrCreateSession(req: Request): {
+function createFreshSession(gatewayIp: string): {
   token: string;
   session: RouterSession;
+} {
+  pruneSessions();
+  const token = crypto.randomBytes(32).toString('hex');
+  const session: RouterSession = {
+    gatewayIp,
+    cookies: new Map<string, string>(),
+    lastUsedAt: Date.now(),
+  };
+  return { token, session };
+}
+
+function getOrCreateSession(
+  req: Request,
+  gatewayIp: string,
+  resetSession: boolean,
+): {
+  token: string;
+  session: RouterSession;
+  shouldPersist: boolean;
 } {
   pruneSessions();
   const existingToken = getBearerToken(req);
   if (existingToken) {
     const existing = sessions.get(existingToken);
     if (existing) {
+      // Rotate token on explicit reset or refuse to share cookies across different gateways
+      if (resetSession || existing.gatewayIp !== gatewayIp) {
+        if (resetSession) {
+          sessions.delete(existingToken);
+        }
+        const fresh = createFreshSession(gatewayIp);
+        return { ...fresh, shouldPersist: true };
+      }
       existing.lastUsedAt = Date.now();
-      return { token: existingToken, session: existing };
+      return { token: existingToken, session: existing, shouldPersist: true };
     }
   }
-  const token = crypto.randomBytes(24).toString('hex');
-  const session: RouterSession = {
-    cookies: new Map<string, string>(),
-    lastUsedAt: Date.now(),
-  };
-  sessions.set(token, session);
-  return { token, session };
+  const fresh = createFreshSession(gatewayIp);
+  return { ...fresh, shouldPersist: false };
 }
 
 // Lightweight per-IP sliding window rate limiter
@@ -304,6 +345,7 @@ function withTimeout<T>(promise: Promise<T>, ms: number, msg: string): Promise<T
 
 function buildCookieHeader(cookies: Map<string, string>): string {
   return Array.from(cookies.entries())
+    .filter(([k, v]) => COOKIE_NAME_RE.test(k) && !/[\r\n\0;]/.test(v))
     .map(([k, v]) => `${k}=${v}`)
     .join('; ');
 }
@@ -323,18 +365,27 @@ function storeSetCookies(headers: Headers, cookies: Map<string, string>): void {
     const firstPart = raw.split(';', 1)[0] ?? '';
     const eqIndex = firstPart.indexOf('=');
     if (eqIndex <= 0) continue;
-    const name = firstPart.slice(0, eqIndex).trim();
-    const value = firstPart.slice(eqIndex + 1).trim();
-    if (!name) continue;
+    const name = stripControlChars(firstPart.slice(0, eqIndex).trim());
+    const value = stripControlChars(firstPart.slice(eqIndex + 1).trim())
+      .replaceAll(';', '')
+      .slice(0, MAX_COOKIE_VALUE_LEN);
+    if (!COOKIE_NAME_RE.test(name)) continue;
     if (/Max-Age=0/i.test(raw) || value === '') {
       cookies.delete(name);
     } else {
+      if (!cookies.has(name) && cookies.size >= MAX_COOKIES_PER_SESSION) {
+        const firstKey = cookies.keys().next().value;
+        if (firstKey) cookies.delete(firstKey);
+      }
       cookies.set(name, value);
     }
   }
 }
 
-async function readBoundedText(response: globalThis.Response): Promise<string> {
+async function readBoundedText(
+  response: globalThis.Response,
+  maxBytes = MAX_RESPONSE_BYTES,
+): Promise<string> {
   if (!response.body) return '';
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -344,8 +395,9 @@ async function readBoundedText(response: globalThis.Response): Promise<string> {
       const { done, value } = await reader.read();
       if (done) break;
       total += value.byteLength;
-      if (total > MAX_RESPONSE_BYTES) {
-        throw new Error('حجم استجابة الراوتر أكبر من الحد المسموح.');
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new Error('حجم الاستجابة أكبر من الحد المسموح.');
       }
       chunks.push(value);
     }
@@ -359,6 +411,44 @@ async function readBoundedText(response: globalThis.Response): Promise<string> {
     offset += chunk.byteLength;
   }
   return new TextDecoder('utf-8').decode(merged);
+}
+
+function getExpectedRequestHosts(req: Request): Set<string> {
+  const hosts = new Set<string>();
+  const forwarded = req.headers['x-forwarded-host'];
+  const rawForwarded = Array.isArray(forwarded) ? forwarded[0] : forwarded;
+  if (typeof rawForwarded === 'string' && rawForwarded.trim()) {
+    const first = rawForwarded.split(',')[0]?.trim().toLowerCase();
+    if (first) hosts.add(first);
+  }
+  const hostHeader = req.headers.host;
+  if (typeof hostHeader === 'string' && hostHeader.trim()) {
+    hosts.add(hostHeader.trim().toLowerCase());
+  }
+  return hosts;
+}
+
+function verifySameOrigin(
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): void {
+  const originHeader = req.headers.origin;
+  if (typeof originHeader === 'string' && originHeader.trim()) {
+    let originHost = '';
+    try {
+      originHost = new URL(originHeader).host.toLowerCase();
+    } catch {
+      res.status(403).json({ error: 'مصدر الطلب غير صالح.' });
+      return;
+    }
+    const allowedHosts = getExpectedRequestHosts(req);
+    if (allowedHosts.size > 0 && !allowedHosts.has(originHost)) {
+      res.status(403).json({ error: 'تم رفض الطلب من مصدر خارجي غير مصرح به.' });
+      return;
+    }
+  }
+  next();
 }
 
 function measureTcpConnectMs(
@@ -467,11 +557,17 @@ async function startServer(): Promise<void> {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('Permissions-Policy', 'geolocation=(), microphone=(), camera=()');
+    res.setHeader('X-DNS-Prefetch-Control', 'off');
     next();
   });
 
   const generalApiLimiter = createRateLimiter(120, 60_000);
   const heavyDiagLimiter = createRateLimiter(20, 60_000);
+  app.use('/api', (_req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+    next();
+  });
+  app.use('/api', verifySameOrigin);
   app.use('/api', generalApiLimiter);
 
   // Router Proxy (allowlisted LAN gateways and ZTE Lua endpoints only)
@@ -502,10 +598,11 @@ async function startServer(): Promise<void> {
         return;
       }
 
-      const { token, session } = getOrCreateSession(req);
-      if (resetSession) {
-        session.cookies.clear();
-      }
+      const { token, session, shouldPersist } = getOrCreateSession(
+        req,
+        gatewayIp,
+        resetSession,
+      );
 
       let targetPath = '/';
       if (reqType !== 'root') {
@@ -540,7 +637,8 @@ async function startServer(): Promise<void> {
           let fieldCount = 0;
           for (const [k, v] of Object.entries(rawForm as Record<string, unknown>)) {
             if (fieldCount >= 40) break;
-            if (typeof v === 'string' && k.length > 0 && k.length <= 64 && v.length <= 256) {
+            if (UNSAFE_KEYS.has(k) || !FORM_KEY_RE.test(k)) continue;
+            if (typeof v === 'string' && v.length <= 256) {
               formParams.set(stripControlChars(k), stripControlChars(v));
               fieldCount++;
             }
@@ -560,12 +658,18 @@ async function startServer(): Promise<void> {
         });
 
         storeSetCookies(upstream.headers, session.cookies);
+        const persistSession =
+          shouldPersist || session.cookies.size > 0 || reqType === 'loginData';
+        if (persistSession) {
+          session.lastUsedAt = Date.now();
+          sessions.set(token, session);
+        }
         const text = await readBoundedText(upstream);
 
         res.json({
           status: upstream.status,
           body: text,
-          sessionToken: token,
+          sessionToken: persistSession ? token : undefined,
           hasCookies: session.cookies.size > 0,
         });
       } finally {
@@ -590,11 +694,14 @@ async function startServer(): Promise<void> {
   });
 
   // Real TCP Ping & DNS Benchmark
-  app.post('/api/diagnostics/ping', async (req: Request, res: Response) => {
-    const body = req.body as Record<string, unknown> | undefined;
-    const rawGw =
-      typeof body?.gatewayIp === 'string' ? body.gatewayIp.trim() : '192.168.1.1';
-    const gatewayIp = SUPPORTED_GATEWAY_IPS.has(rawGw) ? rawGw : '192.168.1.1';
+  app.post(
+    '/api/diagnostics/ping',
+    heavyDiagLimiter,
+    async (req: Request, res: Response) => {
+      const body = req.body as Record<string, unknown> | undefined;
+      const rawGw =
+        typeof body?.gatewayIp === 'string' ? body.gatewayIp.trim() : '192.168.1.1';
+      const gatewayIp = SUPPORTED_GATEWAY_IPS.has(rawGw) ? rawGw : '192.168.1.1';
 
     const targets = [
       { label: 'الراوتر', host: gatewayIp, port: 80, presetId: null as string | null },
@@ -615,8 +722,9 @@ async function startServer(): Promise<void> {
       }),
     );
 
-    res.json({ results });
-  });
+      res.json({ results });
+    },
+  );
 
   // Single TCP probe for Continuous Ping / Packet Loss Monitor
   app.post(
@@ -709,7 +817,10 @@ async function startServer(): Promise<void> {
           1,
           Math.round(Number(process.hrtime.bigint() - start) / 1_000_000),
         );
-        res.json({ domain, recordType, latencyMs: elapsedMs, records });
+        const boundedRecords = records
+          .slice(0, MAX_DNS_RECORDS)
+          .map((r) => stripControlChars(r).slice(0, MAX_DNS_RECORD_LEN));
+        res.json({ domain, recordType, latencyMs: elapsedMs, records: boundedRecords });
       } catch {
         res.status(404).json({
           error: `لم يتم العثور على سجلات ${recordType} للنطاق ${domain} أو انتهت المهلة.`,
@@ -860,6 +971,7 @@ async function startServer(): Promise<void> {
     const timeout = setTimeout(() => controller.abort(), 5000);
     try {
       const resp = await fetch('https://ipwho.is/', {
+        redirect: 'manual',
         signal: controller.signal,
         headers: { Accept: 'application/json' },
       });
@@ -867,7 +979,8 @@ async function startServer(): Promise<void> {
         res.status(502).json({ error: 'تعذر جلب معلومات IP العام حاليًا.' });
         return;
       }
-      const data = (await resp.json()) as Record<string, unknown>;
+      const rawText = await readBoundedText(resp, MAX_PUBLIC_IP_BYTES);
+      const data = JSON.parse(rawText) as Record<string, unknown>;
       if (data.success === false) {
         res.status(502).json({ error: 'تعذر جلب معلومات مزود الخدمة.' });
         return;
@@ -876,17 +989,24 @@ async function startServer(): Promise<void> {
         data.connection && typeof data.connection === 'object'
           ? (data.connection as Record<string, unknown>)
           : {};
+      const validIp =
+        typeof data.ip === 'string' && net.isIP(data.ip.trim()) > 0
+          ? data.ip.trim()
+          : '--';
       res.json({
-        ip: typeof data.ip === 'string' ? data.ip : '--',
+        ip: validIp,
         isp:
           typeof conn.isp === 'string'
-            ? conn.isp
+            ? conn.isp.slice(0, 120)
             : typeof conn.org === 'string'
-              ? conn.org
+              ? conn.org.slice(0, 120)
               : 'غير معروف',
-        city: typeof data.city === 'string' ? data.city : '',
-        country: typeof data.country === 'string' ? data.country : '',
-        asn: typeof conn.asn === 'number' ? `AS${conn.asn}` : '',
+        city: typeof data.city === 'string' ? data.city.slice(0, 80) : '',
+        country: typeof data.country === 'string' ? data.country.slice(0, 80) : '',
+        asn:
+          typeof conn.asn === 'number' && Number.isInteger(conn.asn) && conn.asn > 0
+            ? `AS${conn.asn}`
+            : '',
       });
     } catch {
       res.status(502).json({ error: 'تعذر الاتصال بخدمة كشف IP العام.' });

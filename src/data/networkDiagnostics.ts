@@ -238,7 +238,16 @@ export const NetworkDiagnostics = {
     if (!resp.ok) {
       throw new Error('تعذر الوصول إلى خادم فحص NextDNS.');
     }
-    return (await resp.json()) as NextDnsTestResult;
+    const raw = (await resp.json()) as Record<string, unknown>;
+    return {
+      status: typeof raw.status === 'string' ? raw.status.slice(0, 32) : 'unconfigured',
+      protocol: typeof raw.protocol === 'string' ? raw.protocol.slice(0, 32) : undefined,
+      profile: typeof raw.profile === 'string' ? raw.profile.slice(0, 32) : undefined,
+      server: typeof raw.server === 'string' ? raw.server.slice(0, 64) : undefined,
+      client: typeof raw.client === 'string' ? raw.client.slice(0, 64) : undefined,
+      srcIP: typeof raw.srcIP === 'string' ? raw.srcIP.slice(0, 64) : undefined,
+      destIP: typeof raw.destIP === 'string' ? raw.destIP.slice(0, 64) : undefined,
+    };
   },
 
   async runSpeedTest(
