@@ -394,6 +394,8 @@ export function LtrTextField({
           value={value}
           disabled={disabled}
           placeholder={placeholder}
+          autoComplete={type === 'password' ? 'new-password' : 'off'}
+          spellCheck={false}
           onChange={(e) => onChange(e.target.value)}
           className={`w-full h-12 rounded-[14px] bg-transparent border px-3.5 text-[13.5px] text-[var(--on-surface)] placeholder:text-[var(--on-surface-variant)]/50 outline-none transition-colors ${
             trailing ? 'pl-11' : ''

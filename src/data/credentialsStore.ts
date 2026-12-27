@@ -38,6 +38,30 @@ const VALID_CATEGORIES = new Set<string>(Object.values(DeviceCategory));
 const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const VALID_EVENT_KINDS = new Set<string>([
+  'device_joined',
+  'device_left',
+  'ip_changed',
+  'device_blocked',
+  'device_unblocked',
+  'wifi_updated',
+  'dns_updated',
+  'wan_reconnected',
+  'router_rebooted',
+  'mac_filter_updated',
+]);
+const SAFE_IP_LABEL_RE = /^[a-fA-F0-9.: -]{0,45}$/;
+
+function safeFiniteNumber(
+  value: unknown,
+  fallback: number,
+  min = 0,
+  max = Number.MAX_SAFE_INTEGER,
+): number {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, n));
+}
 
 export const DEFAULT_WIFI_SCHEDULE: WifiScheduleConfig = {
   enabled: false,
@@ -199,9 +223,9 @@ function sanitizeDailyUsage(input: unknown): DailyUsageEntry[] {
     })
     .map((e) => ({
       date: e.date,
-      usedMb: Math.max(0, Number(e.usedMb) || 0),
-      lastRxMb: Math.max(0, Number(e.lastRxMb) || 0),
-      lastTxMb: Math.max(0, Number(e.lastTxMb) || 0),
+      usedMb: safeFiniteNumber(e.usedMb, 0, 0, 100_000_000),
+      lastRxMb: safeFiniteNumber(e.lastRxMb, 0, 0, 100_000_000),
+      lastTxMb: safeFiniteNumber(e.lastTxMb, 0, 0, 100_000_000),
     }))
     .slice(-MAX_DAILY_USAGE_DAYS);
 }
@@ -285,9 +309,15 @@ function sanitizeNextDnsConfig(input: unknown): NextDnsConfig {
         ? true
         : Boolean(obj.autoLinkOnIpChange),
     lastLinkedIp:
-      typeof obj.lastLinkedIp === 'string' ? obj.lastLinkedIp.slice(0, 64) : '',
+      typeof obj.lastLinkedIp === 'string' &&
+      (SAFE_IP_LABEL_RE.test(obj.lastLinkedIp) || obj.lastLinkedIp === 'تم التحديث')
+        ? obj.lastLinkedIp.trim().slice(0, 45)
+        : '',
     lastLinkedAtMs:
-      obj.lastLinkedAtMs !== null && Number.isFinite(Number(obj.lastLinkedAtMs))
+      obj.lastLinkedAtMs !== null &&
+      obj.lastLinkedAtMs !== undefined &&
+      Number.isFinite(Number(obj.lastLinkedAtMs)) &&
+      Number(obj.lastLinkedAtMs) > 0
         ? Number(obj.lastLinkedAtMs)
         : null,
   };
@@ -315,9 +345,12 @@ class WebCredentialsStore {
     newPassword: string | null,
   ): void {
     const current = readPrefs();
+    const cleanGateway = gatewayIp.trim();
     writeJson(STORAGE_KEY, {
       ...current,
-      gatewayIp: gatewayIp.trim() || DEFAULT_GATEWAY_IP,
+      gatewayIp: NetworkValidators.isSupportedGatewayIp(cleanGateway)
+        ? cleanGateway
+        : DEFAULT_GATEWAY_IP,
       username: username.trim().slice(0, 40) || DEFAULT_USERNAME,
     });
     if (newPassword !== null) {
@@ -456,11 +489,20 @@ class WebCredentialsStore {
         return (
           typeof e.id === 'string' &&
           typeof e.kind === 'string' &&
+          VALID_EVENT_KINDS.has(e.kind) &&
           typeof e.title === 'string' &&
           typeof e.detail === 'string' &&
-          Number.isFinite(Number(e.timestampMs))
+          Number.isFinite(Number(e.timestampMs)) &&
+          Number(e.timestampMs) > 0
         );
       })
+      .map((e) => ({
+        id: e.id.slice(0, 48),
+        kind: e.kind,
+        title: e.title.slice(0, 120),
+        detail: e.detail.slice(0, 200),
+        timestampMs: Number(e.timestampMs),
+      }))
       .slice(0, MAX_EVENTS);
   }
 
@@ -693,11 +735,11 @@ class WebCredentialsStore {
 
     if (data.quota && typeof data.quota === 'object') {
       const q = data.quota as Record<string, unknown>;
-      const totalGb = Math.max(10, Number(q.totalGb) || 250);
+      const totalGb = safeFiniteNumber(q.totalGb, 250, 10, 10_000);
       this.saveQuotaConfig({
         totalGb,
-        remainingGb: Math.min(totalGb, Math.max(0, Number(q.remainingGb) || 0)),
-        daysLeftInCycle: Math.min(31, Math.max(0, Number(q.daysLeftInCycle) || 0)),
+        remainingGb: safeFiniteNumber(q.remainingGb, 0, 0, totalGb),
+        daysLeftInCycle: Math.round(safeFiniteNumber(q.daysLeftInCycle, 0, 0, 31)),
         cycleStartDate:
           typeof q.cycleStartDate === 'string' &&
           (q.cycleStartDate === '' || DATE_RE.test(q.cycleStartDate))
@@ -712,20 +754,23 @@ class WebCredentialsStore {
       !Array.isArray(data.dslBaseline)
     ) {
       const b = data.dslBaseline as Record<string, unknown>;
-      if (Number.isFinite(Number(b.capturedAtMs))) {
+      if (
+        Number.isFinite(Number(b.capturedAtMs)) &&
+        Number(b.capturedAtMs) > 0
+      ) {
         writeJson(DSL_BASELINE_KEY, {
           label:
             typeof b.label === 'string' && b.label.trim()
               ? b.label.trim().slice(0, 48)
               : 'قراءة سابقة',
           capturedAtMs: Number(b.capturedAtMs),
-          downstreamMbps: Math.max(0, Number(b.downstreamMbps) || 0),
-          upstreamMbps: Math.max(0, Number(b.upstreamMbps) || 0),
-          maxDownstreamMbps: Math.max(0, Number(b.maxDownstreamMbps) || 0),
-          noiseMarginDb: Math.max(0, Number(b.noiseMarginDb) || 0),
-          attenuationDb: Math.max(0, Number(b.attenuationDb) || 0),
-          crcErrors: Math.max(0, Number(b.crcErrors) || 0),
-          fecErrors: Math.max(0, Number(b.fecErrors) || 0),
+          downstreamMbps: safeFiniteNumber(b.downstreamMbps, 0, 0, 10_000),
+          upstreamMbps: safeFiniteNumber(b.upstreamMbps, 0, 0, 10_000),
+          maxDownstreamMbps: safeFiniteNumber(b.maxDownstreamMbps, 0, 0, 10_000),
+          noiseMarginDb: safeFiniteNumber(b.noiseMarginDb, 0, 0, 100),
+          attenuationDb: safeFiniteNumber(b.attenuationDb, 0, 0, 200),
+          crcErrors: Math.round(safeFiniteNumber(b.crcErrors, 0, 0, 1_000_000_000)),
+          fecErrors: Math.round(safeFiniteNumber(b.fecErrors, 0, 0, 1_000_000_000)),
         });
       }
     }
