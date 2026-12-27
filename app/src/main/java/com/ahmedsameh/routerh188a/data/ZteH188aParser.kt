@@ -11,12 +11,12 @@ object ZteH188aParser {
 
     private val paraPairRegex = Regex(
         """<ParaName>\s*([^<]+?)\s*</ParaName>\s*<ParaValue>\s*([^<]*?)\s*</ParaValue>""",
-        setOf(RegexOption.DOT_MATCHES_ALL),
+        setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE),
     )
 
     private val instanceRegex = Regex(
         """<Instance>(.*?)</Instance>""",
-        setOf(RegexOption.DOT_MATCHES_ALL),
+        setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE),
     )
 
     private val sessionTokenPatterns = listOf(
@@ -109,6 +109,9 @@ object ZteH188aParser {
     }
 
     fun parseActionResult(body: String): ActionResult {
+        if (body.isBlank()) {
+            return ActionResult.Error("الراوتر لم يُرجع استجابة للتعديل.")
+        }
         val params = parseFlatParams(body)
         val errStr = params["IF_ERRORSTR"]?.trim() ?: extractXmlTag(body, "IF_ERRORSTR")
         if (body.contains("login_entry", ignoreCase = true) &&
@@ -438,4 +441,12 @@ object ZteH188aParser {
         .replace("&gt;", ">")
         .replace("&quot;", "\"")
         .replace("&apos;", "'")
+        .replace(Regex("&#x([0-9A-Fa-f]+);")) { match ->
+            match.groupValues[1].toIntOrNull(16)?.let { codePoint -> codePoint.toChar().toString() }
+                ?: match.value
+        }
+        .replace(Regex("&#([0-9]+);")) { match ->
+            match.groupValues[1].toIntOrNull()?.let { codePoint -> codePoint.toChar().toString() }
+                ?: match.value
+        }
 }
