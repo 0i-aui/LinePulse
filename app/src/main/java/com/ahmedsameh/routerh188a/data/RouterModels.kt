@@ -79,6 +79,7 @@ data class DslInfo(
     val upstreamAttenuationDb: Double = 0.0,
     val upstreamNoiseMarginDb: Double = 0.0,
     val crcErrors: Int = 0,
+    val fecErrors: Int = 0,
 ) {
     fun evaluateHealth(): DslHealthReport {
         val notes = mutableListOf<String>()
@@ -161,6 +162,17 @@ data class DslInfo(
             notes = notes,
         )
     }
+
+    fun recommendedVodafoneTier(): String {
+        val capacity = if (maxDownstreamMbps > 0.0) maxDownstreamMbps else downstreamMbps
+        return when {
+            capacity >= 95.0 -> "باقة 100+ Mbps"
+            capacity >= 65.0 -> "باقة 70 Mbps"
+            capacity >= 28.0 -> "باقة 30 Mbps"
+            capacity > 0.0 -> "أقصى سرعة ${capacity.toInt()} Mbps"
+            else -> "غير محدد"
+        }
+    }
 }
 
 data class DslHealthReport(
@@ -171,12 +183,20 @@ data class DslHealthReport(
     val notes: List<String>,
 )
 
+data class LineHistoryPoint(
+    val downstreamMbps: Double,
+    val upstreamMbps: Double,
+    val noiseMarginDb: Double,
+    val timestampMs: Long,
+)
+
 data class DnsPreset(
     val id: String,
     val name: String,
     val primary: String,
     val secondary: String,
     val description: String,
+    val badge: String = "",
 )
 
 object DnsPresets {
@@ -187,6 +207,7 @@ object DnsPresets {
             primary = "1.1.1.1",
             secondary = "1.0.0.1",
             description = "سريع جدًا وخصوصية عالية",
+            badge = "الأسرع",
         ),
         DnsPreset(
             id = "google",
@@ -194,6 +215,7 @@ object DnsPresets {
             primary = "8.8.8.8",
             secondary = "8.8.4.4",
             description = "ثابت وموثوق للألعاب والتصفح",
+            badge = "ألعاب",
         ),
         DnsPreset(
             id = "cloudflare_family",
@@ -201,13 +223,15 @@ object DnsPresets {
             primary = "1.1.1.3",
             secondary = "1.0.0.3",
             description = "حجب المواقع الضارة والإباحية",
+            badge = "عائلي",
         ),
         DnsPreset(
             id = "opendns_family",
-            name = "OpenDNS FamilyShield",
+            name = "OpenDNS Family",
             primary = "208.67.222.123",
             secondary = "208.67.220.123",
-            description = "حماية العائلة وحجب المحتوى غير اللائق",
+            description = "حماية العائلة والمحتوى الآمن",
+            badge = "عائلي",
         ),
         DnsPreset(
             id = "adguard",
@@ -215,13 +239,15 @@ object DnsPresets {
             primary = "94.140.14.14",
             secondary = "94.140.15.15",
             description = "تقليل الإعلانات والتتبع",
+            badge = "إعلانات",
         ),
         DnsPreset(
             id = "quad9",
             name = "Quad9 Security",
             primary = "9.9.9.9",
             secondary = "149.112.112.112",
-            description = "حماية من التصيد والبرمجيات الخبيثة",
+            description = "حماية من التصيد والبرمجيات",
+            badge = "أمان",
         ),
     )
 }
@@ -238,7 +264,40 @@ data class RouterSnapshot(
     val isMockData: Boolean,
     val rxMb: Int = usageTodayMb,
     val txMb: Int = 0,
-)
+    val capturedAtMs: Long = System.currentTimeMillis(),
+) {
+    fun buildSupportReport(hideSensitiveInfo: Boolean): String = buildString {
+        appendLine("تقرير حالة خط Vodafone Home DSL")
+        appendLine("الموديل: ${status.model}")
+        appendLine("الفيرموير: ${status.firmware}")
+        appendLine("حالة الخط: ${dsl.lineStatus} (${dsl.modulation})")
+        appendLine("وقت التشغيل: ${status.uptime}")
+        appendLine("التنزيل: ${dsl.downstreamMbps} Mbps (أقصى: ${dsl.maxDownstreamMbps} Mbps)")
+        appendLine("الرفع: ${dsl.upstreamMbps} Mbps (أقصى: ${dsl.maxUpstreamMbps} Mbps)")
+        appendLine("SNR Down/Up: ${dsl.noiseMarginDb} / ${dsl.upstreamNoiseMarginDb} dB")
+        appendLine("Attenuation Down/Up: ${dsl.attenuationDb} / ${dsl.upstreamAttenuationDb} dB")
+        appendLine("CRC / FEC: ${dsl.crcErrors} / ${dsl.fecErrors}")
+        appendLine("DNS: $primaryDns / $secondaryDns")
+        appendLine("WAN IP: ${if (hideSensitiveInfo) status.wanIpMasked else status.wanIp}")
+        val online = devices.count { it.isOnline && !it.isBlocked }
+        val blocked = devices.count { it.isBlocked }
+        append("الأجهزة: $online متصل • $blocked محظور")
+    }
+}
+
+data class QuotaConfig(
+    val totalGb: Int = 250,
+    val remainingGb: Double = 142.0,
+    val daysLeftInCycle: Int = 14,
+) {
+    val usedGb: Double get() = (totalGb - remainingGb).coerceAtLeast(0.0)
+    val usedFraction: Float get() = if (totalGb <= 0) 0f else (usedGb / totalGb).toFloat().coerceIn(0f, 1f)
+    val dailyBudgetGb: Double get() = if (daysLeftInCycle <= 0) remainingGb else (remainingGb / daysLeftInCycle).coerceAtLeast(0.0)
+
+    companion object {
+        val VODAFONE_PLANS_GB: List<Int> = listOf(140, 200, 250, 400, 600, 1000)
+    }
+}
 
 data class RouterConnectionSettings(
     val gatewayIp: String = DEFAULT_GATEWAY_IP,
@@ -246,10 +305,15 @@ data class RouterConnectionSettings(
     val hasSavedPassword: Boolean = false,
     val useDemoMode: Boolean = true,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val amoledBlack: Boolean = false,
+    val autoRefreshSeconds: Int = 0,
+    val quota: QuotaConfig = QuotaConfig(),
 ) {
     companion object {
         const val DEFAULT_GATEWAY_IP = "192.168.1.1"
         const val DEFAULT_USERNAME = "vodafone"
+
+        val AUTO_REFRESH_OPTIONS_SECONDS: List<Int> = listOf(0, 15, 30, 60)
 
         /** Addresses allowed by network_security_config.xml for local HTTP. */
         val SUPPORTED_GATEWAY_IPS: List<String> = listOf(

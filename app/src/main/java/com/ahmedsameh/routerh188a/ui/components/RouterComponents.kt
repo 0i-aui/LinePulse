@@ -123,6 +123,7 @@ fun StatusPill(
     contentColor: Color,
     modifier: Modifier = Modifier,
     dotColor: Color? = null,
+    pulseDot: Boolean = false,
     monospace: Boolean = false,
 ) {
     Surface(
@@ -133,14 +134,16 @@ fun StatusPill(
         Row(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             if (dotColor != null) {
                 Box(
                     modifier = Modifier
                         .size(7.dp)
                         .clip(CircleShape)
-                        .background(dotColor),
+                        .background(
+                            if (pulseDot) dotColor else dotColor.copy(alpha = 0.9f),
+                        ),
                 )
             }
             Text(
@@ -457,21 +460,21 @@ fun QuickActionTile(
 ) {
     Surface(
         modifier = modifier
-            .clip(MaterialTheme.shapes.medium)
+            .clip(MaterialTheme.shapes.large)
             .clickable(enabled = enabled, onClick = onClick),
-        shape = MaterialTheme.shapes.medium,
+        shape = MaterialTheme.shapes.large,
         color = if (enabled) containerColor else MaterialTheme.colorScheme.surfaceContainerHigh,
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(vertical = 12.dp, horizontal = 8.dp),
+                .padding(vertical = 13.dp, horizontal = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Icon(
                 imageVector = icon,
-                contentDescription = label,
+                contentDescription = null, // Announced once by the label below
                 tint = if (enabled) tint else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
                 modifier = Modifier.size(22.dp),
             )
@@ -606,6 +609,122 @@ fun UsageBreakdownBar(
     }
 }
 
+@Composable
+fun LineTrendSparkline(
+    values: List<Double>,
+    lineColor: Color,
+    modifier: Modifier = Modifier,
+    unit: String = "Mbps",
+) {
+    val trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
+    if (values.size < 2) {
+        Box(
+            modifier = modifier
+                .fillMaxWidth()
+                .height(44.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(trackColor.copy(alpha = 0.45f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = "سيظهر رسم الاستقرار بعد التحديث التالي",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        return
+    }
+
+    val minVal = values.minOrNull() ?: 0.0
+    val maxVal = values.maxOrNull() ?: 1.0
+    val span = (maxVal - minVal).takeIf { it > 0.2 } ?: 1.0
+
+    Column(modifier = modifier.fillMaxWidth()) {
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(52.dp),
+        ) {
+            val w = size.width
+            val h = size.height
+            val padY = 6.dp.toPx()
+            val usableH = (h - padY * 2f).coerceAtLeast(1f)
+            val stepX = w / (values.size - 1).coerceAtLeast(1)
+
+            val points = values.mapIndexed { idx, v ->
+                val norm = ((v - minVal) / span).toFloat().coerceIn(0f, 1f)
+                Offset(idx * stepX, padY + usableH * (1f - norm))
+            }
+
+            // Fill gradient area under curve
+            val fillPath = androidx.compose.ui.graphics.Path().apply {
+                moveTo(points.first().x, h)
+                lineTo(points.first().x, points.first().y)
+                for (i in 1 until points.size) {
+                    val prev = points[i - 1]
+                    val curr = points[i]
+                    val midX = (prev.x + curr.x) / 2f
+                    cubicTo(midX, prev.y, midX, curr.y, curr.x, curr.y)
+                }
+                lineTo(points.last().x, h)
+                close()
+            }
+            drawPath(
+                path = fillPath,
+                brush = Brush.verticalGradient(
+                    colors = listOf(lineColor.copy(alpha = 0.26f), Color.Transparent),
+                ),
+            )
+
+            // Crisp line stroke
+            val strokePath = androidx.compose.ui.graphics.Path().apply {
+                moveTo(points.first().x, points.first().y)
+                for (i in 1 until points.size) {
+                    val prev = points[i - 1]
+                    val curr = points[i]
+                    val midX = (prev.x + curr.x) / 2f
+                    cubicTo(midX, prev.y, midX, curr.y, curr.x, curr.y)
+                }
+            }
+            drawPath(
+                path = strokePath,
+                color = lineColor,
+                style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round),
+            )
+
+            // Latest reading dot
+            drawCircle(
+                color = lineColor,
+                radius = 4.dp.toPx(),
+                center = points.last(),
+            )
+            drawCircle(
+                color = Color.White,
+                radius = 1.8.dp.toPx(),
+                center = points.last(),
+            )
+        }
+        Spacer(Modifier.height(4.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                Text(
+                    text = "Min ${formatDecimal1(minVal)} $unit",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    text = "Max ${formatDecimal1(maxVal)} $unit",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                    color = lineColor,
+                )
+            }
+        }
+    }
+}
+
 fun formatDecimal1(value: Double): String =
     String.format(Locale.US, "%.1f", value)
 
@@ -613,4 +732,9 @@ fun formatUsage(mb: Int): String = when {
     mb >= 1024 * 1024 -> String.format(Locale.US, "%.2f TB", mb / (1024.0 * 1024.0))
     mb >= 1024 -> String.format(Locale.US, "%.2f GB", mb / 1024.0)
     else -> "$mb MB"
+}
+
+fun formatTimeShort(timestampMs: Long): String {
+    val sdf = java.text.SimpleDateFormat("HH:mm:ss", Locale.US)
+    return sdf.format(java.util.Date(timestampMs))
 }

@@ -79,6 +79,7 @@ fun SettingsTab(
     isBusy: Boolean,
     testResultMessage: String?,
     testResultIsSuccess: Boolean?,
+    aliasCount: Int,
     onMessage: (String) -> Unit,
     onSaveAndTest: (
         gatewayIp: String,
@@ -93,6 +94,10 @@ fun SettingsTab(
         useDemoMode: Boolean,
     ) -> Unit,
     onThemeModeChange: (ThemeMode) -> Unit,
+    onAmoledBlackChange: (Boolean) -> Unit,
+    onAutoRefreshChange: (Int) -> Unit,
+    onEditQuota: () -> Unit,
+    onClearAliases: () -> Unit,
     onClearPassword: () -> Unit,
     onRebootClick: () -> Unit,
 ) {
@@ -119,7 +124,7 @@ fun SettingsTab(
         modifier = Modifier
             .fillMaxSize()
             .imePadding(),
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         // CONNECTION SETTINGS CARD
@@ -378,7 +383,7 @@ fun SettingsTab(
                             ) {
                                 Icon(
                                     imageVector = icon,
-                                    contentDescription = mode.label,
+                                    contentDescription = null, // Announced once by label
                                     tint = if (selected) {
                                         MaterialTheme.colorScheme.primary
                                     } else {
@@ -398,6 +403,87 @@ fun SettingsTab(
                                 )
                             }
                         }
+                    }
+                }
+
+                AnimatedVisibility(visible = connectionSettings.themeMode != ThemeMode.LIGHT) {
+                    Column {
+                        Spacer(Modifier.height(12.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "وضع AMOLED الأسود النقي",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = "خلفية سوداء بالكامل لشاشات Samsung وOne UI",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Switch(
+                                checked = connectionSettings.amoledBlack,
+                                onCheckedChange = onAmoledBlackChange,
+                                modifier = Modifier.testTag("amoled_black_switch"),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // AUTO-REFRESH & QUOTA PREFERENCES (Router Chef Pro extras)
+        item(key = "automation_settings") {
+            ElevatedSectionCard(
+                title = "المراقبة والتحديث التلقائي",
+                icon = Icons.Rounded.Router,
+            ) {
+                Text(
+                    text = "تحديث بيانات الخط والأجهزة تلقائيًا:",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(6.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    RouterConnectionSettings.AUTO_REFRESH_OPTIONS_SECONDS.forEach { sec ->
+                        FilterChip(
+                            selected = connectionSettings.autoRefreshSeconds == sec,
+                            onClick = { onAutoRefreshChange(sec) },
+                            label = { Text(if (sec == 0) "إيقاف" else "كل $sec ث") },
+                        )
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = onEditQuota,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("settings_edit_quota_button"),
+                    ) {
+                        Text("إعدادات الباقة")
+                    }
+                    OutlinedButton(
+                        onClick = onClearAliases,
+                        enabled = aliasCount > 0,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("settings_clear_aliases_button"),
+                    ) {
+                        Text("مسح الأسماء ($aliasCount)")
                     }
                 }
             }

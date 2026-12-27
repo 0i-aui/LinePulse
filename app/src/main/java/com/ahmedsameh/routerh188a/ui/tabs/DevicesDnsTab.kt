@@ -32,9 +32,13 @@ import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Lan
+import androidx.compose.material.icons.rounded.Laptop
 import androidx.compose.material.icons.rounded.NetworkCheck
+import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SearchOff
+import androidx.compose.material.icons.rounded.SportsEsports
+import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -154,7 +158,7 @@ fun DevicesAndDnsTab(
         modifier = Modifier
             .fillMaxSize()
             .imePadding(),
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         // SEARCH & FILTERS
@@ -345,14 +349,19 @@ fun DevicesAndDnsTab(
             }
         }
 
-        // PING LATENCY DIAGNOSTICS
+        // PING LATENCY DIAGNOSTICS + FASTEST DNS CTA
         item(key = "ping_diagnostics") {
+            val fastestDnsResult = remember(pingResults) {
+                pingResults
+                    .filter { it.dnsPreset != null && it.reachable && it.latencyMs != null }
+                    .minByOrNull { it.latencyMs ?: Int.MAX_VALUE }
+            }
             ElevatedSectionCard(
-                title = "فحص الاستجابة (Ping)",
+                title = "فحص الاستجابة وأسرع DNS",
                 icon = Icons.Rounded.NetworkCheck,
             ) {
                 Text(
-                    text = "قياس زمن الوصول للراوتر وخوادم DNS العالمية.",
+                    text = "قياس زمن الوصول للراوتر وخوادم DNS العالمية لاختيار الأسرع لألعابك وتصفحك.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -364,7 +373,28 @@ fun DevicesAndDnsTab(
                         }
                     }
                 }
-                Spacer(Modifier.height(12.dp))
+                if (fastestDnsResult?.dnsPreset != null && fastestDnsResult.latencyMs != null) {
+                    val best = fastestDnsResult.dnsPreset
+                    Spacer(Modifier.height(12.dp))
+                    Button(
+                        onClick = {
+                            primaryDns = best.primary
+                            secondaryDns = best.secondary
+                            onApplyDns(best.primary, best.secondary)
+                        },
+                        enabled = !isBusy && !isPinging,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("apply_fastest_dns_button"),
+                    ) {
+                        Text(
+                            text = "تطبيق الأسرع: ${best.name} (${fastestDnsResult.latencyMs} ms)",
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
                 OutlinedButton(
                     onClick = onRunPing,
                     enabled = !isPinging,
@@ -400,10 +430,15 @@ private fun DeviceCard(
 ) {
     val ext = LocalRouterColors.current
     val displayName = alias ?: device.name
+    val lowerName = displayName.lowercase()
     val displayedMac = if (hideSensitiveInfo) device.macMasked else device.macAddress
     val displayedIp = if (hideSensitiveInfo) device.ipMasked else device.ipAddress
     val deviceIcon = when {
         device.isBlocked -> Icons.Rounded.Block
+        lowerName.contains("phone") || lowerName.contains("pixel") || lowerName.contains("galaxy") || lowerName.contains("iphone") || lowerName.contains("android") -> Icons.Rounded.PhoneAndroid
+        lowerName.contains("laptop") || lowerName.contains("macbook") || lowerName.contains("pc") || lowerName.contains("desktop") -> Icons.Rounded.Laptop
+        lowerName.contains("tv") || lowerName.contains("chromecast") || lowerName.contains("roku") -> Icons.Rounded.Tv
+        lowerName.contains("playstation") || lowerName.contains("ps5") || lowerName.contains("ps4") || lowerName.contains("xbox") -> Icons.Rounded.SportsEsports
         device.connectionType.contains("LAN", ignoreCase = true) -> Icons.Rounded.Lan
         device.connectionType.contains("Wi-Fi", ignoreCase = true) -> Icons.Rounded.Wifi
         else -> Icons.Rounded.Devices
@@ -559,14 +594,36 @@ private fun DnsPresetCard(
         ),
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
-            Text(
-                text = preset.name,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Bold,
-                color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = preset.name,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (preset.badge.isNotEmpty()) {
+                    StatusPill(
+                        text = preset.badge,
+                        containerColor = if (selected) {
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainer
+                        },
+                        contentColor = if (selected) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                    )
+                }
+            }
             Spacer(Modifier.height(2.dp))
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                 Text(

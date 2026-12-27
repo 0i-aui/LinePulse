@@ -20,8 +20,14 @@ import java.net.URLEncoder
 class ZteH188aClient(
     private val gatewayIp: String,
     private val username: String,
-    private val password: String,
+    private val passwordProvider: () -> String,
 ) : RouterClient {
+
+    constructor(
+        gatewayIp: String,
+        username: String,
+        password: String,
+    ) : this(gatewayIp, username, { password })
 
     init {
         require(RouterConnectionSettings.isSupportedGatewayIp(gatewayIp)) {
@@ -46,7 +52,9 @@ class ZteH188aClient(
             val devListXml = fetchMenuData("home_lan_devices_t.lua")
             val dhcpXml = fetchMenuData("lan_dhcp_t.lua")
             val wanXml = fetchMenuData("status_wan_info_t.lua")
-            val macFilterXml = runCatching { fetchMenuData("wlan_mac_filter_t.lua") }.getOrDefault("")
+            val macFilterXml = runCatching { fetchMenuData("wlan_mac_filter_t.lua") }
+                .rethrowCancellation()
+                .getOrDefault("")
 
             val status = ZteH188aParser.parseStatus(devXml + "\n" + wanXml, gatewayIp)
             val dsl = ZteH188aParser.parseDslInfo(dslXml)
@@ -207,12 +215,8 @@ class ZteH188aClient(
                         postMenuDataWithRetry("wlan_mac_filter_t.lua", fields)
                     }
                 } else {
-                    val fields = linkedMapOf(
-                        "IF_ACTION" to "Delete",
-                        "MACAddress" to normalizedMac,
-                        "Enable" to "0",
-                    )
-                    postMenuDataWithRetry("wlan_mac_filter_t.lua", fields)
+                    // Device is already absent from the router's MAC filter list.
+                    return@withLock
                 }
                 Unit
             }
@@ -255,7 +259,8 @@ class ZteH188aClient(
 
     private fun ensureLoggedInLocked() {
         if (isLoggedIn && cookies.isNotEmpty()) return
-        if (password.isBlank()) {
+        val resolvedPassword = passwordProvider()
+        if (resolvedPassword.isBlank()) {
             throw IOException("لم يتم إدخال كلمة سر الراوتر في الإعدادات.")
         }
 
@@ -264,9 +269,9 @@ class ZteH188aClient(
             ?: ZteH188aParser.extractToken(httpGet("/"))
 
         val hashedPassword = if (loginToken != null) {
-            ZteH188aParser.sha256Hex(password + loginToken)
+            ZteH188aParser.sha256Hex(resolvedPassword + loginToken)
         } else {
-            password
+            resolvedPassword
         }
 
         val loginParams = linkedMapOf(

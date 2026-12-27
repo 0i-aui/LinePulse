@@ -17,14 +17,37 @@ import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.Socket
 
+import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ClipboardManager
+import android.os.Build
+import android.os.PersistableBundle
+
 data class PingTargetResult(
     val label: String,
     val host: String,
     val latencyMs: Int?,
     val reachable: Boolean,
+    val dnsPreset: DnsPreset? = null,
 )
 
 object NetworkDiagnostics {
+
+    fun copyToClipboard(
+        context: Context,
+        label: String,
+        text: String,
+        sensitive: Boolean = false,
+    ) {
+        val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+        val clip = ClipData.newPlainText(label, text)
+        if (sensitive && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            clip.description.extras = PersistableBundle().apply {
+                putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+            }
+        }
+        manager.setPrimaryClip(clip)
+    }
 
     fun isOnLocalNetwork(context: Context): Boolean {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
@@ -70,12 +93,16 @@ object NetworkDiagnostics {
 
     suspend fun measureLatencies(
         gatewayIp: String,
-        timeoutMs: Int = 2_500,
+        timeoutMs: Int = 2_000,
     ): List<PingTargetResult> = withContext(Dispatchers.IO) {
+        val routerHost = gatewayIp.trim().ifEmpty { RouterConnectionSettings.DEFAULT_GATEWAY_IP }
+        val dnsByPrimary = DnsPresets.all.associateBy { it.primary }
         val targets = listOf(
-            Triple("الراوتر", gatewayIp.trim().ifEmpty { RouterConnectionSettings.DEFAULT_GATEWAY_IP }, 80),
+            Triple("الراوتر", routerHost, 80),
             Triple("Cloudflare", "1.1.1.1", 53),
             Triple("Google DNS", "8.8.8.8", 53),
+            Triple("AdGuard DNS", "94.140.14.14", 53),
+            Triple("Quad9", "9.9.9.9", 53),
         )
         coroutineScope {
             targets.map { (label, host, port) ->
@@ -86,6 +113,7 @@ object NetworkDiagnostics {
                         host = host,
                         latencyMs = latency,
                         reachable = latency != null,
+                        dnsPreset = dnsByPrimary[host],
                     )
                 }
             }.awaitAll()

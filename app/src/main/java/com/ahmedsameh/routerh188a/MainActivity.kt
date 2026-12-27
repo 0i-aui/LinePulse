@@ -22,7 +22,10 @@ class MainActivity : ComponentActivity() {
             val uiState by viewModel.uiState.collectAsState()
             val isOnLocalNetwork by viewModel.isOnLocalNetwork.collectAsState()
 
-            RouterH188aTheme(themeMode = uiState.connectionSettings.themeMode) {
+            RouterH188aTheme(
+                themeMode = uiState.connectionSettings.themeMode,
+                amoledBlack = uiState.connectionSettings.amoledBlack,
+            ) {
                 RouterDashboard(
                     viewModel = viewModel,
                     uiState = uiState,
