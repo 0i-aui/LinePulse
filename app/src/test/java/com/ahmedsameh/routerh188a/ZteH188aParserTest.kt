@@ -156,6 +156,26 @@ class ZteH188aParserTest {
     }
 
     @Test
+    fun parseActionResult_rejectsEmptyResponse() {
+        assertTrue(ZteH188aParser.parseActionResult(" \n") is ZteH188aParser.ActionResult.Error)
+    }
+
+    @Test
+    fun parseXmlInstances_acceptsCaseDifferencesAndDecodesNumericEntities() {
+        val xml = "<instance><paraname>ESSID</paraname><paravalue>Caf&#xE9;</paravalue></instance>"
+        assertEquals("Café", ZteH188aParser.parseXmlInstances(xml).single()["ESSID"])
+    }
+
+    @Test
+    fun wifiValidators_enforceRouterLimits() {
+        assertTrue(com.ahmedsameh.routerh188a.data.NetworkValidators.isValidSsid("Home-5G"))
+        assertTrue(!com.ahmedsameh.routerh188a.data.NetworkValidators.isValidSsid("أ".repeat(33)))
+        assertTrue(com.ahmedsameh.routerh188a.data.NetworkValidators.isValidWifiPassword("12345678"))
+        assertTrue(!com.ahmedsameh.routerh188a.data.NetworkValidators.isValidWifiPassword("short"))
+        assertTrue(!com.ahmedsameh.routerh188a.data.NetworkValidators.isValidWifiPassword("x".repeat(64)))
+    }
+
+    @Test
     fun parseConnectedDevices_includesOfflineBlockedMacsFromFilter() {
         val macFilterXml = """
             <OBJ_MACFILTER_ID>

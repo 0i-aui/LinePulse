@@ -270,6 +270,16 @@ data class RouterConnectionSettings(
 object NetworkValidators {
     private val macRegex = Regex("^([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}$")
 
+    /** IEEE 802.11 SSIDs are at most 32 UTF-8 bytes and cannot be blank. */
+    fun isValidSsid(ssid: String): Boolean {
+        val value = ssid.trim()
+        return value.isNotEmpty() && value.toByteArray(Charsets.UTF_8).size <= 32
+    }
+
+    /** WPA2/WPA3 passphrases accepted by the router web UI. */
+    fun isValidWifiPassword(password: String): Boolean =
+        password.length in 8..63
+
     fun isValidIpv4(ip: String): Boolean {
         val parts = ip.trim().split(".")
         if (parts.size != 4) return false

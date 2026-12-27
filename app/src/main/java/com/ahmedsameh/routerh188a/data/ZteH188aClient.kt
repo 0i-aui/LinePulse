@@ -87,14 +87,14 @@ class ZteH188aClient(
             mutex.withLock {
                 ensureLoggedInLocked()
                 val cleanSsid = update.ssid.trim()
-                if (cleanSsid.isEmpty()) {
-                    throw IllegalArgumentException("اسم الشبكة (SSID) لا يمكن أن يكون فارغًا.")
+                if (!NetworkValidators.isValidSsid(cleanSsid)) {
+                    throw IllegalArgumentException("اسم الشبكة يجب أن يكون بين 1 و32 بايت UTF-8.")
                 }
-                if (!update.password.isNullOrEmpty() && update.password.length < 8) {
-                    throw IllegalArgumentException("كلمة سر الواي فاي يجب أن تكون 8 أحرف على الأقل.")
+                if (!update.password.isNullOrEmpty() && !NetworkValidators.isValidWifiPassword(update.password)) {
+                    throw IllegalArgumentException("كلمة سر الواي فاي يجب أن تكون بين 8 و63 حرفًا.")
                 }
-                if (!update.password5g.isNullOrEmpty() && update.password5g.length < 8) {
-                    throw IllegalArgumentException("كلمة سر شبكة 5G يجب أن تكون 8 أحرف على الأقل.")
+                if (!update.password5g.isNullOrEmpty() && !NetworkValidators.isValidWifiPassword(update.password5g)) {
+                    throw IllegalArgumentException("كلمة سر شبكة 5G يجب أن تكون بين 8 و63 حرفًا.")
                 }
 
                 val currentWifiXml = runCatching { fetchMenuData("wlan_basic_adconf_t.lua") }.getOrDefault("")

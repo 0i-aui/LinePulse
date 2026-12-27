@@ -93,14 +93,14 @@ class MockRouterClient : RouterClient {
 
     override suspend fun updateWifi(update: WifiUpdate): Result<Unit> = mutex.withLock {
         val cleanSsid = update.ssid.trim()
-        if (cleanSsid.isEmpty()) {
-            return@withLock Result.failure(IllegalArgumentException("اسم الشبكة (SSID) لا يمكن أن يكون فارغًا."))
+        if (!NetworkValidators.isValidSsid(cleanSsid)) {
+            return@withLock Result.failure(IllegalArgumentException("اسم الشبكة يجب أن يكون بين 1 و32 بايت UTF-8."))
         }
-        if (update.password != null && update.password.isNotEmpty() && update.password.length < 8) {
-            return@withLock Result.failure(IllegalArgumentException("كلمة سر الواي فاي يجب أن تكون 8 أحرف على الأقل."))
+        if (update.password != null && update.password.isNotEmpty() && !NetworkValidators.isValidWifiPassword(update.password)) {
+            return@withLock Result.failure(IllegalArgumentException("كلمة سر الواي فاي يجب أن تكون بين 8 و63 حرفًا."))
         }
-        if (update.password5g != null && update.password5g.isNotEmpty() && update.password5g.length < 8) {
-            return@withLock Result.failure(IllegalArgumentException("كلمة سر شبكة 5G يجب أن تكون 8 أحرف على الأقل."))
+        if (update.password5g != null && update.password5g.isNotEmpty() && !NetworkValidators.isValidWifiPassword(update.password5g)) {
+            return@withLock Result.failure(IllegalArgumentException("كلمة سر شبكة 5G يجب أن تكون بين 8 و63 حرفًا."))
         }
         val cleanSsid5g = update.ssid5g?.trim()?.takeIf { it.isNotEmpty() } ?: state.wifi.ssid5g
         state = state.copy(
