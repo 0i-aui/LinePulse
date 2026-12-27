@@ -45,7 +45,7 @@ class MainActivity : ComponentActivity() {
                     ZteH188aClient(
                         gatewayIp = settings.gatewayIp,
                         username = settings.username,
-                        password = credentialsStore.loadPassword(),
+                        passwordProvider = credentialsStore::loadPassword,
                     )
                 }
             }
@@ -71,11 +71,12 @@ class MainActivity : ComponentActivity() {
                             MockRouterClient().testConnection()
                         } else {
                             val effectivePassword = typedPassword?.takeIf { it.isNotEmpty() }
-                                ?: credentialsStore.loadPassword()
                             ZteH188aClient(
                                 gatewayIp = gatewayIp,
                                 username = username,
-                                password = effectivePassword,
+                                passwordProvider = {
+                                    effectivePassword ?: credentialsStore.loadPassword()
+                                },
                             ).testConnection()
                         }
                     },

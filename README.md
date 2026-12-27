@@ -4,7 +4,7 @@
 **Vodafone ZTE ZXHN H188A** بفيرموير **H188A V2.1.1P9N3_VDF**، مصمم كبديل
 خفيف وسريع لتطبيقات مثل Router Chef وموجه لهذا الموديل تحديدًا.
 
-## المميزات (v0.6.0)
+## المميزات (v0.7.0)
 
 واجهة Material 3 عربية بأربعة تبويبات رئيسية مع السحب للتحديث (Pull-to-Refresh)، دعم Edge-to-Edge ولوحة المفاتيح، واختيار المظهر (تلقائي / فاتح / داكن):
 
@@ -15,6 +15,15 @@
 
 خارج النطاق الآن (مرحلة تانية، وبتأكيد صريح قبل أي تنفيذ):
 ضبط المصنع (factory reset) وإعداد ISP.
+
+## الجديد في 0.7.0 (موجه لـ Samsung Galaxy A15 LTE / One UI 9)
+
+- **تحديث أسرع للراوتر**: الصفحات السبعة كانت تُجلب واحدة بعد الأخرى. الآن تُجلب معًا (4 في نفس الوقت كحد أقصى) لخفض وقت السحب لأقل من النصف قدر الإمكان.
+- **بدء أسرع للتطبيق**: فك تشفير كلمة السر عبر Android Keystore أصبح عند أول استخدام وعلى خيط خلفي، وليس على الخيط الرئيسي.
+- **واجهة One UI 9**: زوايا أكبر وأنعم للبطاقات (26-32dp)، عناوين أعرض وأكثر وضوحًا، وخلفيات بطاقات خفيفة بدون ظل.
+- **تنقل أخف**: تبديل التبويبات أصبح فوريًا بدون تلاشي (لا يُعاد رسم تبويبين معًا على معالج A15)، مع اهتزاز خفيف عند التبديل، وزر الرجوع يعود من أي تبويب إلى الرئيسية بدل إغلاق التطبيق.
+- **رسم أقل**: موديلات البيانات معلّمة بـ `@Immutable` لتقليل إعادة الرسم، وقوائم الخيارات الثابتة لم تعد تُبنى في كل مرة، وقائمة الأجهزة تستخدم `contentType` لإعادة التدوير.
+- **مؤشر حالة الإنترنت**: شريط حالة واضح (متصل / لا يوجد اتصال) أعلى بطاقة حالة الراوتر.
 
 ## الجديد في 0.6.0
 
@@ -65,8 +74,10 @@ Android app (Kotlin, Jetpack Compose, Material 3) tailored for the
 Vodafone **ZTE ZXHN H188A** router on firmware **H188A V2.1.1P9N3_VDF**,
 built as a focused alternative to Router Chef.
 
-Version `0.6.0` fixes router session cookies (case-insensitive `Set-Cookie`
-parsing, which Android returns in lowercase), adds clearer Arabic error
-messages, stricter SSID/ Wi-Fi password limits, a guard for missing 5 GHz
-settings, cleaner WAN IP handling, and a smaller client-side memory footprint.
+Version `0.7.0` targets the Samsung Galaxy A15 LTE (One UI 9): router pages are
+fetched in parallel instead of one after another, the Keystore password is read
+lazily off the main thread, the theme uses larger One UI style shapes and
+bolder typography, tab switching is instant with haptics, back returns to the
+overview tab, models are marked `@Immutable` to cut recompositions, and the
+overview shows a clear internet status line.
 No router credentials are stored in this repository.

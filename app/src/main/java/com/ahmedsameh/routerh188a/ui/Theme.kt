@@ -1,11 +1,18 @@
 package com.ahmedsameh.routerh188a.ui
 
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
+import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 
 private val VodafoneRed = Color(0xFFE60000)
 private val VodafoneRedDark = Color(0xFFFF5449)
@@ -52,6 +59,25 @@ private val DarkColors = darkColorScheme(
     onSurfaceVariant = Color(0xFFD7C2C0),
 )
 
+// One UI 9 style: soft, big rounded surfaces with bold, tight titles.
+private val AppShapes = Shapes(
+    extraSmall = RoundedCornerShape(10.dp),
+    small = RoundedCornerShape(14.dp),
+    medium = RoundedCornerShape(20.dp),
+    large = RoundedCornerShape(26.dp),
+    extraLarge = RoundedCornerShape(32.dp),
+)
+
+private val AppTypography = Typography().let { base ->
+    base.copy(
+        titleLarge = base.titleLarge.copy(fontSize = 21.sp, fontWeight = FontWeight.Bold),
+        titleMedium = base.titleMedium.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold),
+        titleSmall = base.titleSmall.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
+        labelLarge = base.labelLarge.copy(fontWeight = FontWeight.Medium),
+        labelSmall = base.labelSmall.copy(letterSpacing = 0.sp),
+    )
+}
+
 @Composable
 fun RouterH188aTheme(
     themeMode: com.ahmedsameh.routerh188a.data.ThemeMode = com.ahmedsameh.routerh188a.data.ThemeMode.SYSTEM,
@@ -65,6 +91,8 @@ fun RouterH188aTheme(
     val colorScheme = if (isDark) DarkColors else LightColors
     MaterialTheme(
         colorScheme = colorScheme,
+        shapes = AppShapes,
+        typography = AppTypography,
         content = content,
     )
 }

@@ -1,5 +1,7 @@
 package com.ahmedsameh.routerh188a.data
 
+import androidx.compose.runtime.Immutable
+
 /**
  * Plain models describing what the dashboard and control tabs show.
  *
@@ -12,6 +14,7 @@ enum class ThemeMode(val label: String) {
     DARK("داكن"),
 }
 
+@Immutable
 data class RouterStatus(
     val model: String,
     val firmware: String,
@@ -23,6 +26,7 @@ data class RouterStatus(
     val wanIp: String = wanIpMasked,
 )
 
+@Immutable
 data class WifiSettings(
     val ssid: String,
     val band: String,
@@ -56,6 +60,7 @@ data class WifiUpdate(
     val hidden5g: Boolean = false,
 )
 
+@Immutable
 data class ConnectedDevice(
     val name: String,
     val macMasked: String,
@@ -67,6 +72,7 @@ data class ConnectedDevice(
     val isOnline: Boolean = true,
 )
 
+@Immutable
 data class DslInfo(
     val lineStatus: String,
     val downstreamMbps: Double,
@@ -163,6 +169,7 @@ data class DslInfo(
     }
 }
 
+@Immutable
 data class DslHealthReport(
     val score: Int,
     val overallLabel: String,
@@ -171,6 +178,7 @@ data class DslHealthReport(
     val notes: List<String>,
 )
 
+@Immutable
 data class DnsPreset(
     val id: String,
     val name: String,
@@ -226,6 +234,7 @@ object DnsPresets {
     )
 }
 
+@Immutable
 data class RouterSnapshot(
     val status: RouterStatus,
     val wifi: WifiSettings,
@@ -240,6 +249,7 @@ data class RouterSnapshot(
     val txMb: Int = 0,
 )
 
+@Immutable
 data class RouterConnectionSettings(
     val gatewayIp: String = DEFAULT_GATEWAY_IP,
     val username: String = DEFAULT_USERNAME,

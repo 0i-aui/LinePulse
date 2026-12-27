@@ -1,8 +1,13 @@
 package com.ahmedsameh.routerh188a.data
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.net.HttpURLConnection
@@ -18,8 +23,16 @@ import java.net.URLEncoder
 class ZteH188aClient(
     private val gatewayIp: String,
     private val username: String,
-    private val password: String,
+    private val passwordProvider: () -> String,
 ) : RouterClient {
+
+    /**
+     * Decrypted on first use, on an IO thread, so app start does not wait for
+     * the Keystore on the main thread.
+     */
+    private var cachedPassword: String? = null
+
+    private fun password(): String = cachedPassword ?: passwordProvider().also { cachedPassword = it }
 
     private val mutex = Mutex()
     private val cookies = linkedMapOf<String, String>()
@@ -32,13 +45,14 @@ class ZteH188aClient(
         mutex.withLock {
             ensureLoggedInLocked()
 
-            val devXml = fetchMenuData("status_dev_info_t.lua")
-            val dslXml = fetchMenuData("dsl_status_t.lua")
-            val wifiXml = fetchMenuData("wlan_basic_adconf_t.lua")
-            val devListXml = fetchMenuData("home_lan_devices_t.lua")
-            val dhcpXml = fetchMenuData("lan_dhcp_t.lua")
-            val wanXml = fetchMenuData("status_wan_info_t.lua")
-            val macFilterXml = runCatching { fetchMenuData("wlan_mac_filter_t.lua") }.getOrDefault("")
+            val pages = fetchPagesInParallel(SNAPSHOT_PAGES)
+            val devXml = pages["status_dev_info_t.lua"].orEmpty()
+            val dslXml = pages["dsl_status_t.lua"].orEmpty()
+            val wifiXml = pages["wlan_basic_adconf_t.lua"].orEmpty()
+            val devListXml = pages["home_lan_devices_t.lua"].orEmpty()
+            val dhcpXml = pages["lan_dhcp_t.lua"].orEmpty()
+            val wanXml = pages["status_wan_info_t.lua"].orEmpty()
+            val macFilterXml = pages["wlan_mac_filter_t.lua"].orEmpty()
 
             val status = ZteH188aParser.parseStatus(devXml + "\n" + wanXml, gatewayIp)
             val dsl = ZteH188aParser.parseDslInfo(dslXml)
@@ -243,8 +257,39 @@ class ZteH188aClient(
         }
     }
 
+    /**
+     * Fetches several router pages at once. One page at a time keeps the cheap
+     * router CPU waiting; four in flight cuts a refresh from ~7 round trips
+     * down to ~2 while staying inside what the LAN HTTP server accepts.
+     */
+    private suspend fun fetchPagesInParallel(tags: List<String>): Map<String, String> = coroutineScope {
+        val gate = Semaphore(MAX_PARALLEL_FETCHES)
+        val bodies = tags.map { tag ->
+            async(Dispatchers.IO) {
+                gate.withPermit {
+                    runCatching { httpGet(menuDataPath(tag)) }.getOrDefault("")
+                }
+            }
+        }.awaitAll()
+        val pages = tags.zip(bodies).toMap()
+        if (pages.values.none(::isLoginPage)) return@coroutineScope pages
+
+        // Session dropped mid-refresh: log in again, then retry one by one.
+        isLoggedIn = false
+        cookies.clear()
+        ensureLoggedInLocked()
+        tags.associateWith { tag -> runCatching { fetchMenuData(tag) }.getOrDefault("") }
+    }
+
+    private fun menuDataPath(tag: String): String =
+        "/?_type=menuData&_tag=$tag&_=${System.currentTimeMillis()}"
+
+    private fun isLoginPage(body: String): Boolean =
+        body.contains("login_entry", ignoreCase = true) && !body.contains("<ParaName>")
+
     private fun ensureLoggedInLocked() {
         if (isLoggedIn && cookies.isNotEmpty()) return
+        val password = password()
         if (password.isBlank()) {
             throw IOException("لم يتم إدخال كلمة سر الراوتر في الإعدادات.")
         }
@@ -289,12 +334,11 @@ class ZteH188aClient(
     }
 
     private fun fetchMenuData(tag: String): String {
-        val ts = System.currentTimeMillis()
-        val body = httpGet("/?_type=menuData&_tag=$tag&_=$ts")
-        if (body.contains("login_entry", ignoreCase = true) && !body.contains("<ParaName>")) {
+        val body = httpGet(menuDataPath(tag))
+        if (isLoginPage(body)) {
             isLoggedIn = false
             ensureLoggedInLocked()
-            return httpGet("/?_type=menuData&_tag=$tag&_=${System.currentTimeMillis()}")
+            return httpGet(menuDataPath(tag))
         }
         return body
     }
@@ -422,6 +466,17 @@ class ZteH188aClient(
     }
 
     companion object {
+        private val SNAPSHOT_PAGES = listOf(
+            "status_dev_info_t.lua",
+            "dsl_status_t.lua",
+            "wlan_basic_adconf_t.lua",
+            "home_lan_devices_t.lua",
+            "lan_dhcp_t.lua",
+            "status_wan_info_t.lua",
+            "wlan_mac_filter_t.lua",
+        )
+
+        private const val MAX_PARALLEL_FETCHES = 4
         private const val CONNECT_TIMEOUT_MS = 5_000
         private const val READ_TIMEOUT_MS = 8_000
         private const val MAX_BODY_CHARS = 4 * 1024 * 1024

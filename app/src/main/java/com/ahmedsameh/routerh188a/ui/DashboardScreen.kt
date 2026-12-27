@@ -2,7 +2,7 @@ package com.ahmedsameh.routerh188a.ui
 
 import android.content.Intent
 import android.net.Uri
-import androidx.compose.animation.Crossfade
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Arrangement
@@ -93,8 +93,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -132,6 +134,14 @@ private enum class DeviceFilter(val label: String) {
     ONLINE("متصل"),
     BLOCKED("محظور"),
 }
+
+// Hoisted so the Wi-Fi tab does not rebuild these lists on every recomposition.
+private val SpeedLimitOptions: List<Int?> = listOf(null, 2, 5, 10, 15, 25)
+private val ChannelOptions24g: List<String> = listOf("Auto") + (1..13).map(Int::toString)
+private val ChannelOptions5g: List<String> =
+    listOf("Auto", "36", "40", "44", "48", "149", "153", "157", "161")
+private val PowerOptions: List<Int> = listOf(20, 40, 60, 80, 100)
+private val GatewayPresets: List<String> = listOf("192.168.1.1", "192.168.0.1", "192.168.1.254")
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -179,6 +189,12 @@ fun RouterDashboard(
 
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
+    val haptics = LocalHapticFeedback.current
+
+    // On this phone the back key should leave a tab, not kill the app.
+    BackHandler(enabled = selectedTab != RouterTab.OVERVIEW) {
+        selectedTab = RouterTab.OVERVIEW
+    }
 
     LaunchedEffect(client) {
         snapshot = null
@@ -494,7 +510,12 @@ fun RouterDashboard(
                 RouterTab.entries.forEach { tab ->
                     NavigationBarItem(
                         selected = selectedTab == tab,
-                        onClick = { selectedTab = tab },
+                        onClick = {
+                            if (selectedTab != tab) {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                selectedTab = tab
+                            }
+                        },
                         icon = { Icon(tab.icon, contentDescription = tab.label) },
                         label = {
                             Text(
@@ -524,12 +545,9 @@ fun RouterDashboard(
                 },
                 modifier = Modifier.fillMaxSize(),
             ) {
-                Crossfade(
-                    targetState = selectedTab,
-                    animationSpec = tween(durationMillis = 160),
-                    label = "router_tab_crossfade",
-                ) { tab ->
-                    when (tab) {
+                // A direct switch is cheaper than a crossfade on this SoC:
+                // no second tab tree is composed and drawn during the change.
+                when (val tab = selectedTab) {
                         RouterTab.OVERVIEW -> OverviewTab(
                             snapshot = snapshot,
                             listState = overviewListState,
@@ -649,7 +667,6 @@ fun RouterDashboard(
                             },
                             onRebootClick = { showRebootDialog = true },
                         )
-                    }
                 }
             }
         }
@@ -810,6 +827,14 @@ private fun OverviewTab(
 
         item {
             SectionCard(title = "حالة الراوتر") {
+                val wanOnline = data.status.wanIp != "--"
+                Text(
+                    text = if (wanOnline) "● الإنترنت متصل" else "● لا يوجد اتصال بالإنترنت",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = if (wanOnline) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(bottom = 8.dp),
+                )
                 LabelValue("الموديل", data.status.model)
                 LabelValue("الفيرموير", data.status.firmware, ltrValue = true)
                 LabelValue("الحالة", data.status.connectionState)
@@ -1000,10 +1025,10 @@ private fun WifiTab(
         }
     }
 
-    val speedOptions: List<Int?> = listOf(null, 2, 5, 10, 15, 25)
-    val channelOptions = listOf("Auto") + (1..13).map { it.toString() }
-    val channel5gOptions = listOf("Auto", "36", "40", "44", "48", "149", "153", "157", "161")
-    val powerOptions = listOf(20, 40, 60, 80, 100)
+    val speedOptions = SpeedLimitOptions
+    val channelOptions = ChannelOptions24g
+    val channel5gOptions = ChannelOptions5g
+    val powerOptions = PowerOptions
 
     LazyColumn(
         state = listState,
@@ -1474,7 +1499,7 @@ private fun DevicesAndDnsTab(
                 }
             }
         } else {
-            items(devices, key = { it.macAddress }) { device ->
+            items(devices, key = { it.macAddress }, contentType = { "device" }) { device ->
                 val alias = deviceAliases[NetworkValidators.normalizeMac(device.macAddress)]
                 val displayName = alias ?: device.name
                 val displayedMac = if (hideSensitiveInfo) device.macMasked else device.macAddress
@@ -1719,7 +1744,7 @@ private fun SettingsTab(
     var showPassword by remember { mutableStateOf(false) }
 
     val gatewayValid = NetworkValidators.isValidIpv4(gatewayIp)
-    val gatewayPresets = listOf("192.168.1.1", "192.168.0.1", "192.168.1.254")
+    val gatewayPresets = GatewayPresets
 
     LazyColumn(
         state = listState,
@@ -1962,13 +1987,19 @@ private fun SectionCard(
     title: String,
     content: @Composable () -> Unit,
 ) {
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(16.dp)) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        ),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(bottom = 10.dp),
+                modifier = Modifier.padding(bottom = 8.dp),
             )
             content()
         }
