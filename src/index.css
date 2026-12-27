@@ -1,0 +1,210 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@font-face {
+  font-family: "Cairo";
+  src: url("/fonts/cairo.ttf") format("truetype");
+  font-weight: 200 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("/fonts/jetbrains_mono.ttf") format("truetype");
+  font-weight: 100 800;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  --font-cairo: "Cairo", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  /* One UI 9.0 Obsidian × Vodafone Crimson — Light */
+  --primary: #e00024;
+  --on-primary: #ffffff;
+  --primary-container: #ffe6ea;
+  --on-primary-container: #4f0010;
+
+  --secondary: #0284c7;
+  --on-secondary: #ffffff;
+  --secondary-container: #e0f2fe;
+  --on-secondary-container: #07324f;
+
+  --tertiary: #059669;
+  --on-tertiary: #ffffff;
+  --tertiary-container: #dcfce7;
+  --on-tertiary-container: #052e1e;
+
+  --background: #f1f3f8;
+  --on-background: #10151e;
+  --surface-container-lowest: #ffffff;
+  --surface-container-low: #f8f9fc;
+  --surface-container: #ffffff;
+  --surface-container-high: #eceff6;
+  --surface-container-highest: #e0e5ef;
+  --on-surface: #10151e;
+  --on-surface-variant: #535d72;
+
+  --outline: #c2c9d7;
+  --outline-variant: #e3e7f0;
+
+  --error: #dc2626;
+  --on-error: #ffffff;
+  --error-container: #fee2e2;
+  --on-error-container: #7f1d1d;
+
+  --warning: #b45309;
+  --warning-container: #fef3c7;
+  --on-warning-container: #78350f;
+
+  --hero-start: #111520;
+  --hero-end: #350e1b;
+  --hero-accent: #ff3352;
+  --card-border: #e4e8f2;
+  --online-dot: #10b981;
+  --nav-bar-glass: rgba(255, 255, 255, 0.96);
+}
+
+.dark {
+  --primary: #ff4d66;
+  --on-primary: #4b0010;
+  --primary-container: #4a0e1c;
+  --on-primary-container: #ffd9e0;
+
+  --secondary: #38bdf8;
+  --on-secondary: #082f49;
+  --secondary-container: #0b3f5e;
+  --on-secondary-container: #e0f2fe;
+
+  --tertiary: #34d399;
+  --on-tertiary: #022c22;
+  --tertiary-container: #064e3b;
+  --on-tertiary-container: #d1fae5;
+
+  --background: #090c12;
+  --on-background: #eef2f8;
+  --surface-container-lowest: #06080d;
+  --surface-container-low: #0f141e;
+  --surface-container: #131924;
+  --surface-container-high: #1a2230;
+  --surface-container-highest: #232d3f;
+  --on-surface: #eef2f8;
+  --on-surface-variant: #9aa6ba;
+
+  --outline: #3a465b;
+  --outline-variant: #222b3c;
+
+  --error: #f87171;
+  --on-error: #450a0a;
+  --error-container: #7f1d1d;
+  --on-error-container: #fee2e2;
+
+  --warning: #fbbf24;
+  --warning-container: #451a03;
+  --on-warning-container: #fde68a;
+
+  --hero-start: #131926;
+  --hero-end: #3b101e;
+  --hero-accent: #ff4d66;
+  --card-border: #212a3a;
+  --online-dot: #34d399;
+  --nav-bar-glass: rgba(18, 24, 34, 0.94);
+}
+
+.dark.amoled {
+  --background: #000000;
+  --surface-container-lowest: #000000;
+  --surface-container-low: #080a0e;
+  --surface-container: #0f131a;
+  --surface-container-high: #161c26;
+  --surface-container-highest: #1e2633;
+  --outline-variant: #1d2430;
+
+  --hero-start: #0b0e14;
+  --hero-end: #2e0b16;
+  --card-border: #1d2430;
+  --nav-bar-glass: rgba(11, 14, 20, 0.94);
+}
+
+html,
+body {
+  background-color: var(--background);
+  color: var(--on-background);
+  font-family: var(--font-cairo);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  margin: 0;
+  min-height: 100%;
+}
+
+.font-mono-tabular {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Custom Range Slider matching Material 3 / One UI Crimson */
+input[type="range"].oneui-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 6px;
+  border-radius: 9999px;
+  background: var(--surface-container-highest);
+  outline: none;
+}
+
+input[type="range"].oneui-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 9999px;
+  background: var(--primary);
+  border: 3px solid var(--surface-container);
+  cursor: pointer;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
+  transition: transform 150ms ease;
+}
+
+input[type="range"].oneui-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.1);
+}
+
+input[type="range"].oneui-slider::-moz-range-thumb {
+  width: 22px;
+  height: 22px;
+  border-radius: 9999px;
+  background: var(--primary);
+  border: 3px solid var(--surface-container);
+  cursor: pointer;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
+}
+
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.tab-fade-in {
+  animation: fadeIn 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tab-fade-in {
+    animation: none;
+  }
+}
