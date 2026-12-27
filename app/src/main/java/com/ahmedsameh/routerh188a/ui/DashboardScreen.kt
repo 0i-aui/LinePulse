@@ -89,6 +89,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -101,6 +102,7 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
@@ -118,8 +120,13 @@ import com.ahmedsameh.routerh188a.data.RouterSnapshot
 import com.ahmedsameh.routerh188a.data.RouterStatus
 import com.ahmedsameh.routerh188a.data.ThemeMode
 import com.ahmedsameh.routerh188a.data.WifiUpdate
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.math.roundToInt
 
 private enum class RouterTab(val label: String, val icon: ImageVector) {
@@ -166,7 +173,8 @@ fun RouterDashboard(
     onClearSavedPassword: () -> Unit = {},
     onSaveDeviceAlias: (macAddress: String, alias: String) -> Unit = { _, _ -> },
 ) {
-    var selectedTab by remember { mutableStateOf(RouterTab.OVERVIEW) }
+    // Saved across rotation and process death so the user stays where they were.
+    var selectedTab by rememberSaveable { mutableStateOf(RouterTab.OVERVIEW) }
     val overviewListState = rememberLazyListState()
     val wifiListState = rememberLazyListState()
     val devicesListState = rememberLazyListState()
@@ -184,8 +192,9 @@ fun RouterDashboard(
     var deviceToRename by remember { mutableStateOf<ConnectedDevice?>(null) }
     var aliasInput by remember { mutableStateOf("") }
     var testResultMessage by remember { mutableStateOf<String?>(null) }
-    var hideSensitiveInfo by remember { mutableStateOf(true) }
+    var hideSensitiveInfo by rememberSaveable { mutableStateOf(true) }
     var wifiSaveCount by remember { mutableIntStateOf(0) }
+    var lastUpdatedLabel by remember { mutableStateOf<String?>(null) }
 
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -205,6 +214,7 @@ fun RouterDashboard(
         loadError = null
         try {
             snapshot = client.snapshot()
+            lastUpdatedLabel = SimpleDateFormat("HH:mm", Locale.US).format(Date())
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -212,6 +222,25 @@ fun RouterDashboard(
         } finally {
             isLoading = false
         }
+    }
+
+    // Refresh when the user comes back to the app.
+    var firstResume by remember { mutableStateOf(true) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        if (firstResume) {
+            firstResume = false
+        } else if (!connectionSettings.useDemoMode) {
+            refreshKey++
+        }
+    }
+
+    // Refresh when the phone gets back on the router's Wi-Fi.
+    var wasOnLan by remember { mutableStateOf(isOnLocalNetwork) }
+    LaunchedEffect(isOnLocalNetwork) {
+        if (isOnLocalNetwork && !wasOnLan && !connectionSettings.useDemoMode) {
+            refreshKey++
+        }
+        wasOnLan = isOnLocalNetwork
     }
 
     fun showMessage(msg: String) {
@@ -555,6 +584,7 @@ fun RouterDashboard(
                             loadError = loadError,
                             hideSensitiveInfo = hideSensitiveInfo,
                             showMobileDataWarning = !connectionSettings.useDemoMode && !isOnLocalNetwork,
+                            lastUpdatedLabel = lastUpdatedLabel,
                             onCopiedMessage = ::showMessage,
                             onRetry = { refreshKey++ },
                             onOpenSettings = { selectedTab = RouterTab.SETTINGS },
@@ -566,6 +596,9 @@ fun RouterDashboard(
                             snapshot = snapshot,
                             listState = wifiListState,
                             isBusy = isBusy,
+                            isLoading = isLoading,
+                            loadError = loadError,
+                            onRetry = { refreshKey++ },
                             saveSuccessCount = wifiSaveCount,
                             onCopiedMessage = ::showMessage,
                             onSaveWifi = { update ->
@@ -591,6 +624,9 @@ fun RouterDashboard(
                             gatewayIp = connectionSettings.gatewayIp,
                             deviceAliases = deviceAliases,
                             isBusy = isBusy,
+                            isLoading = isLoading,
+                            loadError = loadError,
+                            onRetry = { refreshKey++ },
                             hideSensitiveInfo = hideSensitiveInfo,
                             onCopiedMessage = ::showMessage,
                             onManualBlockClick = { showManualBlockDialog = true },
@@ -681,6 +717,7 @@ private fun OverviewTab(
     loadError: String?,
     hideSensitiveInfo: Boolean,
     showMobileDataWarning: Boolean,
+    lastUpdatedLabel: String?,
     onCopiedMessage: (String) -> Unit,
     onRetry: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -825,6 +862,42 @@ private fun OverviewTab(
         val data = snapshot ?: return@LazyColumn
         val health = data.dsl.evaluateHealth()
 
+        if (!data.isMockData && !data.status.firmware.contains("H188A", ignoreCase = true)) {
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.errorContainer,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Warning,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onErrorContainer,
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "الفيرموير غير مطابق",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                            )
+                            Text(
+                                text = "الراوتر المتصل ليس H188A V2.1.1P9N3_VDF. بعض الإعدادات قد لا تعمل.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         item {
             SectionCard(title = "حالة الراوتر") {
                 val wanOnline = data.status.wanIp != "--"
@@ -838,6 +911,7 @@ private fun OverviewTab(
                 LabelValue("الموديل", data.status.model)
                 LabelValue("الفيرموير", data.status.firmware, ltrValue = true)
                 LabelValue("الحالة", data.status.connectionState)
+                lastUpdatedLabel?.let { LabelValue("آخر تحديث", it, ltrValue = true) }
                 LabelValue("وقت التشغيل", data.status.uptime, ltrValue = true)
                 LabelValue("السيريال", data.status.serialNumber, ltrValue = true)
                 Row(
@@ -991,11 +1065,18 @@ private fun WifiTab(
     snapshot: RouterSnapshot?,
     listState: LazyListState,
     isBusy: Boolean,
+    isLoading: Boolean,
+    loadError: String?,
+    onRetry: () -> Unit,
     saveSuccessCount: Int,
     onCopiedMessage: (String) -> Unit,
     onSaveWifi: (WifiUpdate) -> Unit,
 ) {
-    val wifi = snapshot?.wifi
+    if (snapshot == null) {
+        TabPlaceholder(isLoading = isLoading, loadError = loadError, onRetry = onRetry)
+        return
+    }
+    val wifi = snapshot.wifi
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
     var ssid by remember(wifi?.ssid) { mutableStateOf(wifi?.ssid ?: "") }
@@ -1372,7 +1453,7 @@ private fun WifiTab(
                         ),
                     )
                 },
-                enabled = !isBusy && snapshot != null,
+                enabled = !isBusy,
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Text("حفظ إعدادات الواي فاي")
@@ -1389,6 +1470,9 @@ private fun DevicesAndDnsTab(
     gatewayIp: String,
     deviceAliases: Map<String, String>,
     isBusy: Boolean,
+    isLoading: Boolean,
+    loadError: String?,
+    onRetry: () -> Unit,
     hideSensitiveInfo: Boolean,
     onCopiedMessage: (String) -> Unit,
     onManualBlockClick: () -> Unit,
@@ -1396,10 +1480,14 @@ private fun DevicesAndDnsTab(
     onToggleBlock: (ConnectedDevice, Boolean) -> Unit,
     onApplyDns: (String, String) -> Unit,
 ) {
+    if (snapshot == null) {
+        TabPlaceholder(isLoading = isLoading, loadError = loadError, onRetry = onRetry)
+        return
+    }
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
-    var searchQuery by remember { mutableStateOf("") }
-    var deviceFilter by remember { mutableStateOf(DeviceFilter.ALL) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var deviceFilter by rememberSaveable { mutableStateOf(DeviceFilter.ALL) }
     var primaryDns by remember(snapshot?.primaryDns) {
         mutableStateOf(snapshot?.primaryDns?.takeUnless { it == "—" } ?: "")
     }
@@ -1977,6 +2065,55 @@ private fun SettingsTab(
                 LabelValue("الإصدار", BuildConfig.VERSION_NAME, ltrValue = true)
                 LabelValue("الجهاز المستهدف", "Vodafone ZTE ZXHN H188A", ltrValue = true)
                 LabelValue("الفيرموير", "H188A V2.1.1P9N3_VDF", ltrValue = true)
+            }
+        }
+    }
+}
+
+@Composable
+private fun TabPlaceholder(
+    isLoading: Boolean,
+    loadError: String?,
+    onRetry: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        if (isLoading) {
+            CircularProgressIndicator()
+            Spacer(Modifier.height(14.dp))
+            Text("جارٍ قراءة بيانات الراوتر…", style = MaterialTheme.typography.titleSmall)
+        } else {
+            Icon(
+                imageVector = Icons.Default.Warning,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.error,
+                modifier = Modifier.size(32.dp),
+            )
+            Spacer(Modifier.height(10.dp))
+            Text(
+                text = "لا توجد بيانات من الراوتر",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+            )
+            if (loadError != null) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = loadError,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                )
+            }
+            Spacer(Modifier.height(14.dp))
+            OutlinedButton(onClick = onRetry) {
+                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("إعادة المحاولة")
             }
         }
     }

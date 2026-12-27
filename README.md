@@ -4,7 +4,7 @@
 **Vodafone ZTE ZXHN H188A** بفيرموير **H188A V2.1.1P9N3_VDF**، مصمم كبديل
 خفيف وسريع لتطبيقات مثل Router Chef وموجه لهذا الموديل تحديدًا.
 
-## المميزات (v0.7.0)
+## المميزات (v0.7.1)
 
 واجهة Material 3 عربية بأربعة تبويبات رئيسية مع السحب للتحديث (Pull-to-Refresh)، دعم Edge-to-Edge ولوحة المفاتيح، واختيار المظهر (تلقائي / فاتح / داكن):
 
@@ -15,6 +15,14 @@
 
 خارج النطاق الآن (مرحلة تانية، وبتأكيد صريح قبل أي تنفيذ):
 ضبط المصنع (factory reset) وإعداد ISP.
+
+## الجديد في 0.7.1
+
+- **تحديث تلقائي**: التطبيق يحدّث البيانات عند العودة إليه من الخلفية، وعند رجوع الهاتف إلى واي فاي الراوتر، بدون ضغط.
+- **وقت آخر تحديث**: يظهر داخل بطاقة حالة الراوتر.
+- **حالة واضحة للتبويبات**: تبويب الواي فاي وتبويب الأجهزة يعرضان رسالة مفهومة وزر إعادة المحاولة عند تعذر الاتصال، بدل الحقول الفارغة.
+- **تنبيه الفيرموير**: لو الراوتر المتصل ليس H188A يظهر تنبيه أن بعض الإعدادات قد لا تعمل.
+- **حفظ حالة الواجهة**: التبويب الحالي، البحث، الفلتر، وإخفاء البيانات الحساسة تبقى كما هي عند دوران الشاشة.
 
 ## الجديد في 0.7.0 (موجه لـ Samsung Galaxy A15 LTE / One UI 9)
 
@@ -73,6 +81,11 @@ app/src/main/java/com/ahmedsameh/routerh188a/
 Android app (Kotlin, Jetpack Compose, Material 3) tailored for the
 Vodafone **ZTE ZXHN H188A** router on firmware **H188A V2.1.1P9N3_VDF**,
 built as a focused alternative to Router Chef.
+
+Version `0.7.1` adds automatic refresh on app resume and on reconnecting to the
+router's Wi-Fi, a last-updated time, clear empty/error states with retry on the
+Wi-Fi and Devices tabs, a warning when the router firmware is not H188A, and
+saved UI state across rotation.
 
 Version `0.7.0` targets the Samsung Galaxy A15 LTE (One UI 9): router pages are
 fetched in parallel instead of one after another, the Keystore password is read
