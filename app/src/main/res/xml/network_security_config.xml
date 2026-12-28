@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Cleartext HTTP is permitted ONLY to explicit private LAN gateway addresses.
+    Android's network_security_config.xml does NOT support CIDR ranges (e.g. 192.168.0.0/16)
+    or wildcards for IP addresses, so common RFC 1918 router gateway IPs are listed explicitly.
+    Never broaden this to usesCleartextTraffic="true".
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">192.168.1.1</domain>
+        <domain includeSubdomains="false">192.168.0.1</domain>
+        <domain includeSubdomains="false">192.168.1.254</domain>
+        <domain includeSubdomains="false">192.168.2.1</domain>
+        <domain includeSubdomains="false">192.168.8.1</domain>
+        <domain includeSubdomains="false">192.168.10.1</domain>
+        <domain includeSubdomains="false">192.168.31.1</domain>
+        <domain includeSubdomains="false">192.168.43.1</domain>
+        <domain includeSubdomains="false">192.168.100.1</domain>
+        <domain includeSubdomains="false">192.168.178.1</domain>
+        <domain includeSubdomains="false">10.0.0.1</domain>
+        <domain includeSubdomains="false">10.0.1.1</domain>
+        <domain includeSubdomains="false">172.16.0.1</domain>
+    </domain-config>
+</network-security-config>
