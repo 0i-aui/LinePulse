@@ -64,25 +64,20 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import com.ahmedsameh.routerh188a.data.DailyUsageDelta
 import com.ahmedsameh.routerh188a.data.RouterSnapshot
 import com.ahmedsameh.routerh188a.ui.JetBrainsMonoFontFamily
 import com.ahmedsameh.routerh188a.ui.LocalRouterColors
 import com.ahmedsameh.routerh188a.ui.components.AlertBanner
 import com.ahmedsameh.routerh188a.ui.components.ElevatedSectionCard
-import com.ahmedsameh.routerh188a.ui.components.HealthScoreRing
 import com.ahmedsameh.routerh188a.ui.components.InfoRow
 import com.ahmedsameh.routerh188a.ui.components.QuickActionTile
 import com.ahmedsameh.routerh188a.ui.components.SpeedGaugeCard
 import com.ahmedsameh.routerh188a.ui.components.StatusPill
-import com.ahmedsameh.routerh188a.ui.components.UsageBreakdownBar
 import com.ahmedsameh.routerh188a.ui.components.copySensitiveToClipboard
-import com.ahmedsameh.routerh188a.ui.components.formatUsage
 
 @Composable
 fun OverviewTab(
     snapshot: RouterSnapshot?,
-    dailyUsageDelta: DailyUsageDelta?,
     listState: LazyListState,
     isLoading: Boolean,
     loadError: String?,
@@ -93,13 +88,10 @@ fun OverviewTab(
     onOpenSettings: () -> Unit,
     onOpenWifi: () -> Unit,
     onOpenDevices: () -> Unit,
-    onReconnectClick: () -> Unit,
     onRebootClick: () -> Unit,
 ) {
     val context = LocalContext.current
     val ext = LocalRouterColors.current
-    // Fixed: remember outside conditional let to keep Compose slot table stable.
-    val healthReport = remember(snapshot?.dsl) { snapshot?.dsl?.evaluateHealth() }
     val onlineCount = remember(snapshot?.devices) {
         snapshot?.devices?.count { it.isOnline && !it.isBlocked } ?: 0
     }
@@ -118,26 +110,6 @@ fun OverviewTab(
                     message = "أنت تستخدم بيانات الموبايل حاليًا. اتصل بشبكة واي فاي الراوتر للوصول إليه محليًا.",
                     containerColor = MaterialTheme.colorScheme.secondaryContainer,
                     contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                )
-            }
-        }
-
-        if (snapshot?.isMockData == true) {
-            item(key = "demo_banner") {
-                AlertBanner(
-                    icon = Icons.Rounded.Info,
-                    title = "وضع المعاينة التجريبي",
-                    message = "البيانات المعروضة تجريبية. للاتصال براوتر فودافون الحقيقي افتح الإعدادات.",
-                    containerColor = ext.warningContainer,
-                    contentColor = ext.onWarningContainer,
-                    action = {
-                        TextButton(
-                            onClick = onOpenSettings,
-                            modifier = Modifier.testTag("demo_open_settings_button"),
-                        ) {
-                            Text("إعدادات", color = ext.onWarningContainer, fontWeight = FontWeight.Bold)
-                        }
-                    },
                 )
             }
         }
@@ -220,7 +192,6 @@ fun OverviewTab(
         }
 
         val data = snapshot ?: return@LazyColumn
-        val health = healthReport ?: return@LazyColumn
 
         if (snapshot?.sectionErrors?.isNotEmpty() == true) {
             item(key = "partial_errors") {
@@ -264,16 +235,6 @@ fun OverviewTab(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                QuickActionTile(
-                    icon = Icons.Rounded.Sync,
-                    label = "تغيير IP",
-                    tint = MaterialTheme.colorScheme.secondary,
-                    containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
-                    onClick = onReconnectClick,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("quick_reconnect_button"),
-                )
                 QuickActionTile(
                     icon = Icons.Rounded.PowerSettingsNew,
                     label = "إعادة تشغيل",
@@ -322,15 +283,10 @@ fun OverviewTab(
             }
         }
 
-        // DSL HEALTH SCORE & DIAGNOSTICS
-        item(key = "dsl_health") {
-            val scoreColor = when {
-                health.score >= 85 -> MaterialTheme.colorScheme.tertiary
-                health.score >= 60 -> ext.warning
-                else -> MaterialTheme.colorScheme.error
-            }
+        // DSL LINE (raw values as reported by the router; no invented scoring)
+        item(key = "dsl_line") {
             ElevatedSectionCard(
-                title = "جودة خط الإنترنت",
+                title = "خط الإنترنت",
                 icon = Icons.Rounded.Speed,
                 trailing = {
                     StatusPill(
@@ -341,79 +297,21 @@ fun OverviewTab(
                     )
                 },
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
-                ) {
-                    HealthScoreRing(
-                        score = health.score,
-                        label = health.overallLabel,
-                        ringColor = scoreColor,
-                    )
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        InfoRow("SNR التنزيل", "${data.dsl.noiseMarginDb} dB", ltrValue = true, valueColor = scoreColor)
-                        InfoRow("التوهين", "${data.dsl.attenuationDb} dB", ltrValue = true)
-                        if (data.dsl.crcErrors > 0) {
-                            InfoRow(
-                                "أخطاء CRC",
-                                data.dsl.crcErrors.toString(),
-                                ltrValue = true,
-                                valueColor = if (data.dsl.crcErrors >= 100) MaterialTheme.colorScheme.error else ext.warning,
-                            )
-                        }
-                    }
-                }
-
-                if (data.dsl.upstreamNoiseMarginDb > 0.0 || data.dsl.upstreamAttenuationDb > 0.0) {
-                    HorizontalDivider(
-                        modifier = Modifier.padding(vertical = 10.dp),
-                        color = MaterialTheme.colorScheme.outlineVariant,
-                    )
-                    if (data.dsl.upstreamNoiseMarginDb > 0.0) {
-                        InfoRow("SNR الرفع", "${data.dsl.upstreamNoiseMarginDb} dB", ltrValue = true)
-                    }
-                    if (data.dsl.upstreamAttenuationDb > 0.0) {
-                        InfoRow("التوهين (رفع)", "${data.dsl.upstreamAttenuationDb} dB", ltrValue = true)
-                    }
-                }
-
-                HorizontalDivider(
-                    modifier = Modifier.padding(vertical = 10.dp),
-                    color = MaterialTheme.colorScheme.outlineVariant,
-                )
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    health.notes.forEach { note ->
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.Top,
-                        ) {
-                            Icon(
-                                imageVector = if (health.score >= 85) Icons.Rounded.CheckCircle else Icons.Rounded.Info,
-                                contentDescription = null,
-                                tint = scoreColor,
-                                modifier = Modifier
-                                    .padding(top = 2.dp)
-                                    .size(16.dp),
-                            )
-                            Text(
-                                text = note,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                }
+                InfoRow("حالة الخط", data.dsl.lineStatus, ltrValue = true)
+                InfoRow("سرعة التنزيل الحالية", "${data.dsl.downstreamMbps} Mb/s", ltrValue = true)
+                InfoRow("سرعة الرفع الحالية", "${data.dsl.upstreamMbps} Mb/s", ltrValue = true)
+                InfoRow("السرعة القصوى (تنزيل/رفع)", "${data.dsl.maxDownstreamMbps} / ${data.dsl.maxUpstreamMbps} Mb/s", ltrValue = true)
+                InfoRow("SNR التنزيل", "${data.dsl.noiseMarginDb} dB", ltrValue = true)
+                InfoRow("SNR الرفع", "${data.dsl.upstreamNoiseMarginDb} dB", ltrValue = true)
+                InfoRow("التوهين (تنزيل/رفع)", "${data.dsl.attenuationDb} / ${data.dsl.upstreamAttenuationDb} dB", ltrValue = true)
+                InfoRow("أخطاء CRC", data.dsl.crcErrors.toString(), ltrValue = true)
             }
         }
 
         // NETWORK SUMMARY & USAGE
         item(key = "network_summary") {
             ElevatedSectionCard(
-                title = "ملخص الشبكة والاستهلاك",
+                title = "ملخص الشبكة",
                 icon = Icons.Rounded.DataUsage,
             ) {
                 Row(
@@ -430,7 +328,7 @@ fun OverviewTab(
                     MiniSummaryTile(
                         icon = Icons.Rounded.Devices,
                         label = "الأجهزة المتصلة",
-                        value = "$onlineCount / ${data.wifi.maxDevices}",
+                        value = "$onlineCount",
                         onClick = onOpenDevices,
                         modifier = Modifier.weight(1f),
                     )
@@ -444,23 +342,6 @@ fun OverviewTab(
                     )
                 }
                 InfoRow("DNS الأساسي", data.primaryDns, ltrValue = true)
-                InfoRow("استهلاك منذ آخر اتصال", formatUsage(data.usageTodayMb), ltrValue = true)
-                if (!data.isMockData) {
-                    val dailyText = if (dailyUsageDelta?.hasMeasuredDelta == true) {
-                        formatUsage(dailyUsageDelta.totalMb)
-                    } else {
-                        "قيد القياس محليًا"
-                    }
-                    InfoRow(
-                        "المُقدّر اليوم (فرق العدادات)",
-                        dailyText,
-                        ltrValue = dailyUsageDelta?.hasMeasuredDelta == true,
-                    )
-                }
-                if (data.rxMb > 0 || data.txMb > 0) {
-                    Spacer(Modifier.height(8.dp))
-                    UsageBreakdownBar(rxMb = data.rxMb, txMb = data.txMb)
-                }
             }
         }
 
@@ -519,10 +400,10 @@ private fun RouterHeroCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 StatusPill(
-                    text = if (snapshot.isMockData) "وضع المعاينة" else "متصل بالراوتر",
+                    text = "متصل بالراوتر",
                     containerColor = Color.White.copy(alpha = 0.12f),
                     contentColor = Color.White,
-                    dotColor = if (snapshot.isMockData) Color(0xFFFBBF24) else ext.onlineDot,
+                    dotColor = ext.onlineDot,
                 )
                 Row(
                     verticalAlignment = Alignment.CenterVertically,

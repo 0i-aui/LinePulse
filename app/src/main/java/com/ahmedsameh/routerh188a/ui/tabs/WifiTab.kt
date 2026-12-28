@@ -71,11 +71,6 @@ import com.ahmedsameh.routerh188a.ui.components.copySensitiveToClipboard
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-private val SPEED_OPTIONS: List<Int?> = listOf(null, 2, 5, 10, 15, 25)
-private val CHANNEL_24G_OPTIONS = listOf("Auto") + (1..13).map { it.toString() }
-private val RECOMMENDED_24G_CHANNELS = setOf("1", "6", "11")
-private val CHANNEL_5G_OPTIONS = listOf("Auto", "36", "40", "44", "48", "149", "153", "157", "161")
-private val POWER_OPTIONS = listOf(20, 40, 60, 80, 100)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -95,23 +90,11 @@ fun WifiTab(
     var newPassword by remember { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(false) }
     var wifiEnabled by remember(wifi?.enabled) { mutableStateOf(wifi?.enabled ?: true) }
-    var hiddenSsid by remember(wifi?.hidden) { mutableStateOf(wifi?.hidden ?: false) }
-    var selectedChannel by remember(wifi?.channel) { mutableStateOf(wifi?.channel ?: "Auto") }
-    var selectedPower by remember(wifi?.signalPercent) {
-        mutableIntStateOf(
-            POWER_OPTIONS.minByOrNull { abs(it - (wifi?.signalPercent ?: 100)) } ?: 100,
-        )
-    }
 
     var ssid5g by remember(wifi?.ssid5g) { mutableStateOf(wifi?.ssid5g ?: "") }
     var enabled5g by remember(wifi?.enabled5g) { mutableStateOf(wifi?.enabled5g ?: false) }
-    var selectedChannel5g by remember(wifi?.channel5g) { mutableStateOf(wifi?.channel5g ?: "Auto") }
-    var hidden5g by remember(wifi?.hidden5g) { mutableStateOf(wifi?.hidden5g ?: false) }
     var password5g by remember { mutableStateOf("") }
     var showPassword5g by remember { mutableStateOf(false) }
-
-    var maxDevices by remember(wifi?.maxDevices) { mutableFloatStateOf((wifi?.maxDevices ?: 32).toFloat()) }
-    var selectedSpeedLimit by remember(wifi?.speedLimitMbps) { mutableStateOf(wifi?.speedLimitMbps) }
 
     LaunchedEffect(saveSuccessCount) {
         if (saveSuccessCount > 0) {
@@ -125,7 +108,7 @@ fun WifiTab(
     val passValid = newPassword.isEmpty() || NetworkValidators.isValidWifiPassword(newPassword)
 
     val ssid5gBytes = remember(ssid5g) { ssid5g.trim().toByteArray(Charsets.UTF_8).size }
-    val show5gSection = wifi?.ssid5g != null || snapshot?.isMockData == true
+    val show5gSection = wifi?.ssid5g != null
     val ssid5gValid = !show5gSection || ssid5g.isBlank() || NetworkValidators.isValidSsid(ssid5g)
     val pass5gValid = password5g.isEmpty() || NetworkValidators.isValidWifiPassword(password5g)
 
@@ -194,7 +177,7 @@ fun WifiTab(
                 },
             ) {
                 Text(
-                    text = "القناة: ${if (selectedChannel.equals("Auto", ignoreCase = true)) "تلقائي" else "Ch $selectedChannel"} • قوة الإشارة: $selectedPower%",
+                    text = "القناة: ${wifi?.channel ?: "--"}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -248,92 +231,14 @@ fun WifiTab(
 
                 Spacer(Modifier.height(4.dp))
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "إخفاء اسم الشبكة (Hidden SSID)",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Medium,
-                        )
-                        Text(
-                            text = "لن تظهر الشبكة تلقائيًا في قائمة البحث",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Switch(
-                        checked = hiddenSsid,
-                        onCheckedChange = { hiddenSsid = it },
-                        modifier = Modifier.testTag("wifi_24g_hidden_switch"),
-                    )
-                }
 
                 HorizontalDivider(
                     modifier = Modifier.padding(vertical = 12.dp),
                     color = MaterialTheme.colorScheme.outlineVariant,
                 )
 
-                Text(
-                    text = "قناة البث (يفضل 1 أو 6 أو 11)",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Spacer(Modifier.height(6.dp))
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(CHANNEL_24G_OPTIONS, key = { it }) { ch ->
-                        val isBest = ch in RECOMMENDED_24G_CHANNELS
-                        FilterChip(
-                            selected = selectedChannel.equals(ch, ignoreCase = true),
-                            onClick = { selectedChannel = ch },
-                            label = {
-                                Text(
-                                    when {
-                                        ch == "Auto" -> "تلقائي"
-                                        isBest -> "Ch $ch ★"
-                                        else -> "Ch $ch"
-                                    },
-                                )
-                            },
-                        )
-                    }
-                }
 
-                Spacer(Modifier.height(12.dp))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.SignalCellularAlt,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Text(
-                        text = "قوة البث (Tx Power)",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-                Spacer(Modifier.height(6.dp))
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    POWER_OPTIONS.forEach { power ->
-                        FilterChip(
-                            selected = selectedPower == power,
-                            onClick = { selectedPower = power },
-                            label = { Text("$power%") },
-                        )
-                    }
-                }
 
-                Spacer(Modifier.height(10.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -343,7 +248,7 @@ fun WifiTab(
                             val escapedSsid = ZteH188aParser.escapeWifiQrField(ssid.trim())
                             val qrPayload = if (newPassword.isNotEmpty()) {
                                 val escapedPass = ZteH188aParser.escapeWifiQrField(newPassword)
-                                "WIFI:T:WPA;S:$escapedSsid;P:$escapedPass;H:$hiddenSsid;;"
+                                "WIFI:T:WPA;S:$escapedSsid;P:$escapedPass;;"
                             } else {
                                 "SSID: ${ssid.trim()}"
                             }
@@ -408,7 +313,7 @@ fun WifiTab(
                 ) {
                     Text(
                         text = "مناسبة للألعاب والبث القريب • القناة: ${
-                            if (selectedChannel5g.equals("Auto", ignoreCase = true)) "تلقائي" else "Ch $selectedChannel5g"
+                            (wifi?.channel5g ?: "--")
                         }",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -457,42 +362,11 @@ fun WifiTab(
                                     .fillMaxWidth()
                                     .testTag("wifi_5g_password_input"),
                             )
-                            Spacer(Modifier.height(4.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Text(
-                                    text = "إخفاء شبكة 5 GHz (Hidden SSID)",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                )
-                                Switch(
-                                    checked = hidden5g,
-                                    onCheckedChange = { hidden5g = it },
-                                )
-                            }
-                            Spacer(Modifier.height(10.dp))
-                            Text(
-                                text = "قناة 5 GHz",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            Spacer(Modifier.height(6.dp))
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                items(CHANNEL_5G_OPTIONS, key = { it }) { ch ->
-                                    FilterChip(
-                                        selected = selectedChannel5g.equals(ch, ignoreCase = true),
-                                        onClick = { selectedChannel5g = ch },
-                                        label = { Text(if (ch == "Auto") "تلقائي" else "Ch $ch") },
-                                    )
-                                }
-                            }
                         }
                     }
                 }
             }
-        } else if (snapshot != null && !snapshot.isMockData && wifi?.viewName5g == null && !snapshot.sectionErrors.containsKey("wifi")) {
+        } else if (snapshot != null && wifi?.viewName5g == null && !snapshot.sectionErrors.containsKey("wifi")) {
             item(key = "wifi_5g_unavailable") {
                 AlertBanner(
                     icon = Icons.Rounded.Info,
@@ -504,69 +378,14 @@ fun WifiTab(
             }
         }
 
-        // LIMITS CARD
-        item(key = "wifi_limits") {
-            ElevatedSectionCard(
-                title = "حد الأجهزة والسرعة",
-                icon = Icons.Rounded.Speed,
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Devices,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Text("الحد الأقصى للأجهزة المتصلة", style = MaterialTheme.typography.bodyMedium)
-                    }
-                    StatusPill(
-                        text = "${maxDevices.roundToInt()} جهاز",
-                        containerColor = MaterialTheme.colorScheme.primaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                    )
-                }
-                Slider(
-                    value = maxDevices,
-                    onValueChange = { maxDevices = it },
-                    valueRange = 1f..64f,
-                    steps = 62,
-                    modifier = Modifier.testTag("wifi_max_devices_slider"),
-                )
-
-                HorizontalDivider(
-                    modifier = Modifier.padding(vertical = 10.dp),
-                    color = MaterialTheme.colorScheme.outlineVariant,
-                )
-
-                Text(
-                    text = "تحديد سرعة الواي فاي",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Spacer(Modifier.height(6.dp))
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    SPEED_OPTIONS.forEach { limit ->
-                        FilterChip(
-                            selected = selectedSpeedLimit == limit,
-                            onClick = { selectedSpeedLimit = limit },
-                            label = {
-                                Text(if (limit == null) "بدون حد" else "$limit Mbps")
-                            },
-                        )
-                    }
-                }
-            }
+        item(key = "wifi_beta_note") {
+            AlertBanner(
+                icon = Icons.Rounded.Info,
+                title = "نسخة البيتا للقراءة فقط",
+                message = "حفظ إعدادات الواي فاي سيُفعّل في الإصدار المستقر بعد إثبات طريقة الحفظ من الراوتر والتحقق منها على جهازك.",
+                containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+            )
         }
 
         // SAVE ACTION
@@ -577,17 +396,10 @@ fun WifiTab(
                         WifiUpdate(
                             ssid = ssid,
                             password = newPassword.takeIf { it.isNotEmpty() },
-                            maxDevices = maxDevices.roundToInt(),
-                            speedLimitMbps = selectedSpeedLimit,
                             enabled = wifiEnabled,
-                            signalPercent = selectedPower,
-                            channel = selectedChannel,
-                            hidden = hiddenSsid,
                             ssid5g = ssid5g.takeIf { it.isNotBlank() },
                             password5g = password5g.takeIf { it.isNotEmpty() },
                             enabled5g = enabled5g,
-                            channel5g = selectedChannel5g,
-                            hidden5g = hidden5g,
                         ),
                     )
                 },

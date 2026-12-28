@@ -49,8 +49,7 @@ import androidx.compose.ui.unit.dp
  */
 @Composable
 fun OnboardingScreen(
-    onConnectRealRouter: () -> Unit,
-    onTryDemoMode: () -> Unit,
+    onContinue: () -> Unit,
 ) {
     val ext = LocalRouterColors.current
     Box(
@@ -142,8 +141,8 @@ fun OnboardingScreen(
                     )
                     OnboardingPoint(
                         icon = Icons.Rounded.VerifiedUser,
-                        title = "تحقق فعلي من التعديلات",
-                        subtitle = "لا يعرض التطبيق نجاح أي تعديل إلا بعد إعادة قراءته وتأكيده من الراوتر.",
+                        title = "نسخة تجريبية للقراءة فقط",
+                        subtitle = "البيتا تعرض حالة الراوتر والأجهزة وDNS كما هي دون تعديل أي إعداد.",
                     )
                 }
             }
@@ -151,7 +150,7 @@ fun OnboardingScreen(
             Spacer(Modifier.height(24.dp))
 
             Button(
-                onClick = onConnectRealRouter,
+                onClick = onContinue,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(52.dp)
@@ -162,27 +161,6 @@ fun OnboardingScreen(
                 Text("الاتصال بالراوتر الحقيقي", fontWeight = FontWeight.Bold)
             }
 
-            Spacer(Modifier.height(10.dp))
-
-            OutlinedButton(
-                onClick = onTryDemoMode,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .testTag("onboarding_demo_button"),
-            ) {
-                Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(19.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("تجربة وضع المعاينة (Demo)")
-            }
-
-            Spacer(Modifier.height(10.dp))
-            Text(
-                text = "وضع المعاينة يعرض بيانات تجريبية محلية واضحة ولا يتصل بأي راوتر.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-            )
         }
     }
 }

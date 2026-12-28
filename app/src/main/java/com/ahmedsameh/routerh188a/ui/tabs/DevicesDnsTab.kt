@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Lan
 import androidx.compose.material.icons.rounded.NetworkCheck
 import androidx.compose.material.icons.rounded.Search
@@ -66,6 +67,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.ahmedsameh.routerh188a.data.ConnectedDevice
 import com.ahmedsameh.routerh188a.data.DnsPreset
+import com.ahmedsameh.routerh188a.ui.components.AlertBanner
 import com.ahmedsameh.routerh188a.data.DnsPresets
 import com.ahmedsameh.routerh188a.data.NetworkValidators
 import com.ahmedsameh.routerh188a.data.PingTargetResult
@@ -276,6 +278,14 @@ fun DevicesAndDnsTab(
                 title = "إعدادات DNS السريعة",
                 icon = Icons.Rounded.Dns,
             ) {
+                AlertBanner(
+                    icon = Icons.Rounded.Info,
+                    title = "نسخة البيتا للقراءة فقط",
+                    message = "تطبيق DNS وNextDNS سيُفعّلان في الإصدار المستقر بعد إثبات طلب الحفظ من الراوتر. حتى ذلك الحين يمكنك تغيير DNS من صفحة الراوتر (قسم DHCP Server) وسترجع القراءة هنا بالقيم الجديدة. التطبيق سيحفظ DNS الحالي قبل أي تطبيق مستقبلي وسيسترجعه عند الحاجة.",
+                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                )
+                Spacer(Modifier.height(10.dp))
                 Text(
                     text = "اختر مزود DNS جاهز بضغطة واحدة أو أدخل عناوين مخصصة:",
                     style = MaterialTheme.typography.bodySmall,

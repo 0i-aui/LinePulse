@@ -80,8 +80,7 @@ fun RouterDashboard(
 ) {
     if (!uiState.connectionSettings.onboardingCompleted) {
         OnboardingScreen(
-            onConnectRealRouter = { viewModel.completeOnboarding(useDemoMode = false) },
-            onTryDemoMode = { viewModel.completeOnboarding(useDemoMode = true) },
+            onContinue = { viewModel.completeOnboarding() },
         )
         return
     }
@@ -95,7 +94,6 @@ fun RouterDashboard(
     val settingsListState = rememberLazyListState()
 
     var showRebootDialog by remember { mutableStateOf(false) }
-    var showReconnectDialog by remember { mutableStateOf(false) }
     var showManualBlockDialog by remember { mutableStateOf(false) }
     var manualMacInput by remember { mutableStateOf("") }
     var deviceToBlock by remember { mutableStateOf<ConnectedDevice?>(null) }
@@ -152,22 +150,8 @@ fun RouterDashboard(
         )
     }
 
-    if (showReconnectDialog) {
-        ReconnectWanDialog(
-            isMockData = uiState.snapshot?.isMockData == true,
-            onConfirm = {
-                showReconnectDialog = false
-                onRequestSensitiveAuth("إعادة ربط الإنترنت (PPPoE)") {
-                    viewModel.reconnectWan()
-                }
-            },
-            onDismiss = { showReconnectDialog = false },
-        )
-    }
-
     if (showRebootDialog) {
         RebootRouterDialog(
-            isMockData = uiState.snapshot?.isMockData == true,
             onConfirm = {
                 showRebootDialog = false
                 onRequestSensitiveAuth("إعادة تشغيل الراوتر") {
@@ -183,7 +167,6 @@ fun RouterDashboard(
             currentPrimary = uiState.snapshot?.primaryDns ?: "غير متاح",
             newPrimary = primary,
             newSecondary = secondary,
-            isMockData = uiState.snapshot?.isMockData == true,
             onConfirm = {
                 pendingDnsChange = null
                 onRequestSensitiveAuth("تعديل إعدادات DNS") {
@@ -217,35 +200,30 @@ fun RouterDashboard(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
-                                val isDemo = uiState.connectionSettings.useDemoMode
-                                val hasConnectionProblem = !isDemo && (
+                                val hasConnectionProblem = (
                                     uiState.configurationError != null ||
                                         !isOnLocalNetwork ||
                                         (uiState.loadError != null && uiState.snapshot == null)
                                     )
                                 StatusPill(
                                     text = when {
-                                        isDemo -> "وضع المعاينة"
                                         uiState.configurationError != null -> "بوابة غير مدعومة"
                                         !isOnLocalNetwork -> "خارج شبكة الواي فاي"
                                         else -> uiState.connectionSettings.gatewayIp
                                     },
                                     containerColor = when {
-                                        isDemo -> ext.warningContainer
                                         hasConnectionProblem -> MaterialTheme.colorScheme.errorContainer
                                         else -> MaterialTheme.colorScheme.tertiaryContainer
                                     },
                                     contentColor = when {
-                                        isDemo -> ext.onWarningContainer
                                         hasConnectionProblem -> MaterialTheme.colorScheme.onErrorContainer
                                         else -> MaterialTheme.colorScheme.onTertiaryContainer
                                     },
                                     dotColor = when {
-                                        isDemo -> ext.warning
                                         hasConnectionProblem -> MaterialTheme.colorScheme.error
                                         else -> ext.onlineDot
                                     },
-                                    monospace = !isDemo && !hasConnectionProblem,
+                                    monospace = !hasConnectionProblem,
                                 )
                             }
                         }
@@ -389,18 +367,16 @@ fun RouterDashboard(
                                     when (tab) {
                                         RouterTab.OVERVIEW -> OverviewTab(
                                             snapshot = uiState.snapshot,
-                                            dailyUsageDelta = uiState.dailyUsageDelta,
                                             listState = overviewListState,
                                             isLoading = uiState.isLoading,
                                             loadError = uiState.loadError,
                                             hideSensitiveInfo = uiState.hideSensitiveInfo,
-                                            showMobileDataWarning = !uiState.connectionSettings.useDemoMode && !isOnLocalNetwork,
+                                            showMobileDataWarning = !isOnLocalNetwork,
                                             onCopiedMessage = viewModel::postMessage,
                                             onRetry = { viewModel.refresh(resetSnapshot = false) },
                                             onOpenSettings = { viewModel.selectTab(RouterTab.SETTINGS) },
                                             onOpenWifi = { viewModel.selectTab(RouterTab.WIFI) },
                                             onOpenDevices = { viewModel.selectTab(RouterTab.DEVICES_DNS) },
-                                            onReconnectClick = { showReconnectDialog = true },
                                             onRebootClick = { showRebootDialog = true },
                                         )
 
@@ -461,7 +437,7 @@ fun RouterDashboard(
                                             onTestConnection = viewModel::testConnectionDraft,
                                             onThemeModeChange = viewModel::setThemeMode,
                                             onSecurityOptionsChange = viewModel::setSecurityOptions,
-                                            canLogout = !uiState.connectionSettings.useDemoMode,
+                                            canLogout = true,
                                             onLogout = viewModel::logoutRouter,
                                             onClearPassword = {
                                                 onRequestSensitiveAuth("مسح كلمة سر الراوتر المحفوظة") {
@@ -469,6 +445,8 @@ fun RouterDashboard(
                                                 }
                                             },
                                             onRebootClick = { showRebootDialog = true },
+                                            onClearCertificatePin = viewModel::clearCertificatePin,
+                                            routerFirmware = uiState.snapshot?.status?.firmware,
                                         )
                                     }
                                 }

@@ -4,8 +4,6 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.ahmedsameh.routerh188a.data.ConnectedDevice
-import com.ahmedsameh.routerh188a.data.DailyUsageDelta
-import com.ahmedsameh.routerh188a.data.MockRouterClient
 import com.ahmedsameh.routerh188a.data.NetworkDiagnostics
 import com.ahmedsameh.routerh188a.data.NetworkValidators
 import com.ahmedsameh.routerh188a.data.PingTargetResult
@@ -42,7 +40,6 @@ data class RouterUiState(
     val connectionSettings: RouterConnectionSettings = RouterConnectionSettings(),
     val deviceAliases: Map<String, String> = emptyMap(),
     val snapshot: RouterSnapshot? = null,
-    val dailyUsageDelta: DailyUsageDelta? = null,
     val isLoading: Boolean = false,
     val isBusy: Boolean = false,
     val loadError: String? = null,
@@ -98,6 +95,14 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
         isForeground = false
         autoRefreshJob?.cancel()
         autoRefreshJob = null
+        // Drop the router session when the app leaves the foreground so a
+        // captured session token is not left live in memory.
+        val client = activeClient
+        if (client != null) {
+            viewModelScope.launch {
+                runCatching { client.logout() }
+            }
+        }
     }
 
     private fun startAutoRefreshLoop() {
@@ -108,7 +113,6 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
                 if (!isForeground) break
                 val st = _uiState.value
                 if (st.connectionSettings.onboardingCompleted &&
-                    !st.connectionSettings.useDemoMode &&
                     !st.isBusy &&
                     !st.isLoading &&
                     activeClient != null &&
@@ -120,24 +124,19 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun completeOnboarding(useDemoMode: Boolean) {
-        credentialsStore.completeOnboarding(useDemoMode)
+    fun completeOnboarding() {
+        credentialsStore.completeOnboarding()
         val updated = credentialsStore.loadSettings()
         rebuildClient(updated)
         _uiState.update {
             it.copy(
                 connectionSettings = updated,
-                selectedTab = if (useDemoMode) RouterTab.OVERVIEW else RouterTab.SETTINGS,
+                selectedTab = RouterTab.SETTINGS,
                 loadError = null,
             )
         }
-        if (useDemoMode) {
-            postMessage("تم تفعيل وضع المعاينة التجريبي.")
-            refresh(resetSnapshot = true)
-        } else {
-            postMessage("أدخل بيانات الراوتر ثم اضغط اختبار الاتصال.")
-            if (isForeground) startAutoRefreshLoop()
-        }
+        postMessage("أدخل بيانات الراوتر ثم اضغط اختبار الاتصال.")
+        if (isForeground) startAutoRefreshLoop()
     }
 
     fun selectTab(tab: RouterTab) {
@@ -168,7 +167,7 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
 
-        if (!settings.useDemoMode && !isOnLocalNetwork.value) {
+        if (!isOnLocalNetwork.value) {
             _uiState.update {
                 it.copy(
                     isLoading = false,
@@ -190,15 +189,9 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
             }
             try {
                 val snap = client.snapshot()
-                val dailyDelta = if (!snap.isMockData && !snap.sectionErrors.containsKey("wan")) {
-                    credentialsStore.recordUsageSample(snap.rxMb, snap.txMb)
-                } else {
-                    _uiState.value.dailyUsageDelta
-                }
                 _uiState.update {
                     it.copy(
                         snapshot = snap,
-                        dailyUsageDelta = dailyDelta,
                         isLoading = false,
                         loadError = null,
                     )
@@ -248,16 +241,12 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         if (_uiState.value.isBusy) return
-        val wasMock = _uiState.value.snapshot?.isMockData == true
         viewModelScope.launch {
             _uiState.update { it.copy(isBusy = true) }
             client.updateDns(primary, secondary)
                 .onSuccess {
                     _uiState.update { it.copy(isBusy = false) }
-                    postMessage(
-                        if (wasMock) "تمت محاكاة تحديث DNS إلى $primary (وضع المعاينة)."
-                        else "تم تحديث DNS إلى $primary وتأكيده من الراوتر.",
-                    )
+                    postMessage("تم تحديث DNS إلى $primary وتأكيده من الراوتر.")
                     refresh(resetSnapshot = false)
                 }
                 .onFailure { err ->
@@ -273,17 +262,15 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         if (_uiState.value.isBusy) return
-        val wasMock = _uiState.value.snapshot?.isMockData == true
         viewModelScope.launch {
             _uiState.update { it.copy(isBusy = true) }
             client.setDeviceBlocked(macAddress, blocked)
                 .onSuccess {
                     _uiState.update { it.copy(isBusy = false) }
-                    val msg = when {
-                        wasMock && blocked -> "تمت محاكاة حظر $displayName (وضع المعاينة)."
-                        wasMock -> "تمت محاكاة فك حظر $displayName (وضع المعاينة)."
-                        blocked -> "تم حظر $displayName وتأكيد الإضافة في الراوتر."
-                        else -> "تم فك حظر $displayName وتأكيد الإزالة من الراوتر."
+                    val msg = if (blocked) {
+                        "تم حظر $displayName وتأكيد الإضافة في الراوتر."
+                    } else {
+                        "تم فك حظر $displayName وتأكيد الإزالة من الراوتر."
                     }
                     postMessage(msg)
                     refresh(resetSnapshot = false)
@@ -307,38 +294,12 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
         )
     }
 
-    fun reconnectWan() {
-        val client = activeClient ?: run {
-            postMessage(_uiState.value.configurationError ?: "لا يوجد اتصال فعلي بالراوتر.")
-            return
-        }
-        if (_uiState.value.isBusy) return
-        val wasMock = _uiState.value.snapshot?.isMockData == true
-        viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true) }
-            client.reconnectWan()
-                .onSuccess {
-                    _uiState.update { it.copy(isBusy = false) }
-                    postMessage(
-                        if (wasMock) "تمت محاكاة تغيير WAN IP (وضع المعاينة)."
-                        else "تم إرسال أمر إعادة ربط الإنترنت. جاري التحديث…",
-                    )
-                    refresh(resetSnapshot = false)
-                }
-                .onFailure { err ->
-                    _uiState.update { it.copy(isBusy = false) }
-                    postMessage("تعذر إعادة الربط: ${err.message ?: "خطأ"}")
-                }
-        }
-    }
-
     fun rebootRouter() {
         val client = activeClient ?: run {
             postMessage(_uiState.value.configurationError ?: "لا يوجد اتصال فعلي بالراوتر.")
             return
         }
         if (_uiState.value.isBusy) return
-        val wasMock = _uiState.value.snapshot?.isMockData == true
         viewModelScope.launch {
             _uiState.update { it.copy(isBusy = true) }
             client.reboot()
@@ -346,13 +307,10 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
                     _uiState.update { current ->
                         current.copy(
                             isBusy = false,
-                            loadError = if (wasMock) current.loadError else "جارٍ إعادة تشغيل الراوتر… انتظر دقيقة ثم اضغط تحديث.",
+                            loadError = "جارٍ إعادة تشغيل الراوتر… انتظر دقيقة ثم اضغط تحديث.",
                         )
                     }
-                    postMessage(
-                        if (wasMock) "تمت محاكاة إعادة التشغيل (وضع المعاينة)."
-                        else "تم إرسال أمر إعادة التشغيل للراوتر.",
-                    )
+                    postMessage("تم إرسال أمر إعادة التشغيل للراوتر.")
                 }
                 .onFailure { err ->
                     _uiState.update { it.copy(isBusy = false) }
@@ -382,13 +340,11 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
         gatewayIp: String,
         username: String,
         newPassword: String?,
-        useDemoMode: Boolean,
     ) {
         val savedOk = credentialsStore.saveSettings(
             gatewayIp = gatewayIp,
             username = username,
             newPassword = newPassword,
-            useDemoMode = useDemoMode,
         )
         val updatedSettings = credentialsStore.loadSettings()
         rebuildClient(updatedSettings)
@@ -402,8 +358,6 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
         }
         if (!savedOk) {
             postMessage("تم حفظ الإعدادات، لكن تعذر تشفير كلمة السر في Keystore.")
-        } else if (useDemoMode) {
-            postMessage("تم تفعيل وضع المعاينة التجريبي.")
         } else if (_uiState.value.configurationError != null) {
             postMessage(_uiState.value.configurationError!!)
         } else {
@@ -416,7 +370,6 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
         gatewayIp: String,
         username: String,
         typedPassword: String?,
-        useDemoMode: Boolean,
     ) {
         if (_uiState.value.isBusy) return
         viewModelScope.launch {
@@ -424,20 +377,18 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
                 it.copy(isBusy = true, testResultMessage = null, testResultIsSuccess = null)
             }
             val result = try {
-                if (useDemoMode) {
-                    MockRouterClient().testConnection()
-                } else {
-                    if (!isOnLocalNetwork.value) {
-                        throw IllegalStateException("الهاتف غير متصل بالواي فاي المحلي. اتصل بشبكة الراوتر أولًا.")
-                    }
-                    val effectivePassword = typedPassword?.takeIf { it.isNotEmpty() }
-                        ?: credentialsStore.loadPassword()
-                    ZteH188aClient(
-                        gatewayIp = gatewayIp,
-                        username = username,
-                        password = effectivePassword,
-                    ).testConnection()
+                if (!isOnLocalNetwork.value) {
+                    throw IllegalStateException("الهاتف غير متصل بالواي فاي المحلي. اتصل بشبكة الراوتر أولًا.")
                 }
+                val effectivePassword = typedPassword?.takeIf { it.isNotEmpty() }
+                    ?: credentialsStore.loadPassword()
+                ZteH188aClient(
+                    gatewayIp = gatewayIp,
+                    username = username,
+                    passwordProvider = { effectivePassword },
+                    pinProvider = { credentialsStore.loadCertificatePin() },
+                    pinSaver = { credentialsStore.saveCertificatePin(it) },
+                ).testConnection()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -482,9 +433,7 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
         rebuildClient(updatedSettings)
         _uiState.update { it.copy(connectionSettings = updatedSettings) }
         postMessage("تم مسح كلمة السر المحفوظة.")
-        if (!updatedSettings.useDemoMode) {
-            refresh(resetSnapshot = true)
-        }
+        refresh(resetSnapshot = true)
     }
 
     fun runPingDiagnostics() {
@@ -506,20 +455,23 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
         return _uiState.value.deviceAliases[normalized] ?: device.name
     }
 
-    /**
-     * Never silently falls back to MockRouterClient for unsupported gateway IPs.
-     */
+    /** Clears the first-use certificate pin (new/replaced router). */
+    fun clearCertificatePin() {
+        credentialsStore.clearCertificatePin()
+        rebuildClient(_uiState.value.connectionSettings)
+        postMessage("تم مسح تثبيت شهادة الراوتر. سيتم تثبيت شهادة الاتصال القادم من جديد.")
+    }
+
     private fun rebuildClient(settings: RouterConnectionSettings) {
-        if (settings.useDemoMode) {
-            activeClient = MockRouterClient()
-            _uiState.update { it.copy(configurationError = null) }
-            return
-        }
         try {
             activeClient = ZteH188aClient(
                 gatewayIp = settings.gatewayIp,
                 username = settings.username,
-                password = credentialsStore.loadPassword(),
+                // Lazy: the stored password is decrypted only when a login
+                // actually happens (on IO), never at client construction.
+                passwordProvider = { credentialsStore.loadPassword() },
+                pinProvider = { credentialsStore.loadCertificatePin() },
+                pinSaver = { credentialsStore.saveCertificatePin(it) },
             )
             _uiState.update { it.copy(configurationError = null) }
         } catch (e: IllegalArgumentException) {

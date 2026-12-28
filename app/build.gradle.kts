@@ -1,3 +1,5 @@
+import java.util.Base64
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
@@ -12,24 +14,34 @@ android {
         applicationId = "com.ahmedsameh.routerh188a"
         minSdk = 26
         targetSdk = 35
-        versionCode = 9
-        versionName = "0.7.0"
+        versionCode = 10
+        versionName = "0.8.0-beta1"
     }
 
+    // Release signing comes ONLY from CI secrets (env vars below).
+    // No keystore or password is ever committed. Without them the
+    // release build is unsigned (local-only) and CI fails loudly
+    // instead of publishing an unsigned artifact.
     signingConfigs {
-        create("debugConfig") {
-            storeFile = file("${rootDir}/debug.keystore")
-            storePassword = "android"
-            keyAlias = "androiddebugkey"
-            keyPassword = "android"
+        create("releaseConfig") {
+            val keystoreB64 = System.getenv("KEYSTORE_BASE64")
+            if (!keystoreB64.isNullOrBlank()) {
+                val keystoreFile = file("${project.buildDir}/release.keystore")
+                keystoreFile.writeBytes(Base64.getDecoder().decode(keystoreB64))
+                storeFile = keystoreFile
+                storePassword = System.getenv("KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("KEY_ALIAS")
+                keyPassword = System.getenv("KEY_PASSWORD")
+            }
         }
     }
 
     buildTypes {
         debug {
-            signingConfig = signingConfigs.getByName("debugConfig")
+            // Default Android debug signing (no committed keystore).
         }
         release {
+            signingConfig = signingConfigs.getByName("releaseConfig")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(
