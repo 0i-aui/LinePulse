@@ -1,0 +1,504 @@
+package com.ahmedsameh.routerh188a
+
+import com.ahmedsameh.routerh188a.data.ZteH188aClient
+import com.ahmedsameh.routerh188a.data.ZteH188aParser
+import com.ahmedsameh.routerh188a.data.ZteRouterSession
+import com.ahmedsameh.routerh188a.data.WifiUpdate
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.io.OutputStream
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import java.net.URLDecoder
+import java.security.KeyPair
+import java.security.KeyPairGenerator
+import java.util.Base64
+import java.util.concurrent.atomic.AtomicInteger
+import javax.crypto.Cipher
+
+/**
+ * End-to-end logic tests against a synthetic fake of the router web UI.
+ * All credentials/tokens/values here are invented for tests; the fake
+ * mirrors only the captured protocol structure (see parser tests).
+ */
+class FakeRouterServerTest {
+
+    private lateinit var serverSocket: ServerSocket
+    private lateinit var keyPair: KeyPair
+    private lateinit var baseUrl: String
+    @Volatile private var serverRunning = false
+
+    private data class FakeRequest(
+        val method: String,
+        val path: String,
+        val query: Map<String, String>,
+        val headers: Map<String, String>,
+        val body: String,
+    )
+
+    private data class FakeResponse(
+        val body: String,
+        val contentType: String = "text/xml; charset=utf-8",
+        val extraHeaders: Map<String, String> = emptyMap(),
+    )
+
+    private val loginPosts = AtomicInteger(0)
+    private val totalRequests = AtomicInteger(0)
+    private val menuDataPosts = AtomicInteger(0)
+    @Volatile private var lastPostBody: String? = null
+    @Volatile private var lastCheckHeader: String? = null
+
+    @Volatile private var lockout = false
+    @Volatile private var ignoreDnsWrites = false
+    @Volatile private var softwareVer = "H188A V2.1.1P9N3_VDF"
+    @Volatile private var expireFirstDataTag: String? = null
+    private var expiredOnce = false
+
+    @Volatile private var dnsPrimary = "1.1.1.1"
+    @Volatile private var dnsSecondary = "1.0.0.1"
+
+    private val viewsOpened = mutableSetOf<String>()
+
+    private val correctPassword = "synthetic-router-pass"
+    private val preLoginToken = "111111"
+    private val sessionToken = "222222"
+    private val loginToken = "987654321"
+    private val viewToken = "5555"
+
+    @Before
+    fun setUp() {
+        keyPair = KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.genKeyPair()
+        serverSocket = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
+        baseUrl = "http://127.0.0.1:${serverSocket.localPort}"
+        serverRunning = true
+        Thread { acceptLoop() }.apply { isDaemon = true }.start()
+    }
+
+    @After
+    fun tearDown() {
+        serverRunning = false
+        runCatching { serverSocket.close() }
+    }
+
+    private fun acceptLoop() {
+        while (serverRunning) {
+            try {
+                val socket = serverSocket.accept()
+                Thread { serveConnection(socket) }.apply { isDaemon = true }.start()
+            } catch (e: Exception) {
+                if (serverRunning) System.err.println("fake accept error: ${e.message}")
+                return
+            }
+        }
+    }
+
+    private fun serveConnection(socket: Socket) {
+        try {
+            socket.soTimeout = 10_000
+            val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.ISO_8859_1))
+            val requestLine = reader.readLine() ?: return
+            val parts = requestLine.split(" ")
+            if (parts.size < 2) return
+            val method = parts[0]
+            val target = parts[1]
+            val headers = mutableMapOf<String, String>()
+            while (true) {
+                val line = reader.readLine() ?: break
+                if (line.isEmpty()) break
+                val idx = line.indexOf(':')
+                if (idx > 0) headers[line.substring(0, idx).trim().lowercase()] = line.substring(idx + 1).trim()
+            }
+            val bodyText: String = when {
+                headers["transfer-encoding"]?.contains("chunked") == true -> readChunked(reader)
+                headers.containsKey("content-length") -> {
+                    val len = headers["content-length"]!!.toInt()
+                    val buf = CharArray(len)
+                    var read = 0
+                    while (read < len) {
+                        val n = reader.read(buf, read, len - read)
+                        if (n == -1) break
+                        read += n
+                    }
+                    String(buf, 0, read)
+                }
+                else -> ""
+            }
+            val path = target.substringBefore("?")
+            val query = target.substringAfter("?", "")
+                .split("&").filter { it.isNotEmpty() }.associate { part ->
+                    val kv = part.split("=", limit = 2)
+                    URLDecoder.decode(kv[0], "UTF-8") to URLDecoder.decode(kv.getOrElse(1) { "" }, "UTF-8")
+                }
+            val response = handle(FakeRequest(method, path, query, headers, bodyText))
+            writeResponse(socket.getOutputStream(), response)
+        } catch (e: Exception) {
+            System.err.println("fake serve error: ${e.message}")
+        } finally {
+            runCatching { socket.close() }
+        }
+    }
+
+    private fun readChunked(reader: BufferedReader): String {
+        val sb = StringBuilder()
+        while (true) {
+            val sizeLine = reader.readLine() ?: break
+            val size = sizeLine.trim().toIntOrNull(16) ?: 0
+            if (size == 0) {
+                while (true) {
+                    val t = reader.readLine()
+                    if (t.isNullOrEmpty()) break
+                }
+                break
+            }
+            val buf = CharArray(size)
+            var read = 0
+            while (read < size) {
+                val n = reader.read(buf, read, size - read)
+                if (n == -1) break
+                read += n
+            }
+            sb.append(buf, 0, read)
+            reader.readLine()
+        }
+        return sb.toString()
+    }
+
+    private fun writeResponse(out: OutputStream, response: FakeResponse) {
+        val bodyBytes = response.body.toByteArray(Charsets.UTF_8)
+        val head = buildString {
+            append("HTTP/1.1 200 OK\r\n")
+            append("Content-Type: ${response.contentType}\r\n")
+            append("Content-Length: ${bodyBytes.size}\r\n")
+            response.extraHeaders.forEach { (k, v) -> append("$k: $v\r\n") }
+            append("Connection: close\r\n\r\n")
+        }
+        out.write(head.toByteArray(Charsets.ISO_8859_1))
+        out.write(bodyBytes)
+        out.flush()
+    }
+
+    private fun client(password: String = correctPassword, writes: Boolean = false) =
+        ZteH188aClient.forTest(baseUrl, "vodafone", password, writesEnabled = writes)
+
+    // ------------------------------------------------------------- fake router
+
+    private fun pemWithLiteralNewlines(): String {
+        val b64 = Base64.getMimeEncoder(64, "\n".toByteArray()).encodeToString(keyPair.public.encoded)
+        val inner = b64.replace("\n", "\\n")
+        return "-----BEGIN PUBLIC KEY-----\\n$inner\\n-----END PUBLIC KEY-----"
+    }
+
+    private fun xml(vararg pairs: Pair<String, String>): String =
+        "<ajax_response_xml_root>" + pairs.joinToString("") { (n, v) ->
+            "<Instance><ParaName>_InstID</ParaName><ParaValue>DEV.X</ParaValue>" +
+                "<ParaName>$n</ParaName><ParaValue>$v</ParaValue></Instance>"
+        } + "</ajax_response_xml_root>"
+
+    private fun instance(id: String, vararg pairs: Pair<String, String>): String =
+        "<Instance>" + xmlPairs(id, *pairs) + "</Instance>"
+
+    private fun xmlPairs(id: String, vararg pairs: Pair<String, String>): String =
+        pairs.joinToString("") { (n, v) -> "<ParaName>$n</ParaName><ParaValue>$v</ParaValue>" }
+
+    private fun fullInstance(id: String, vararg pairs: Pair<String, String>): String =
+        "<Instance><ParaName>_InstID</ParaName><ParaValue>$id</ParaValue>" +
+            pairs.joinToString("") { (n, v) -> "<ParaName>$n</ParaName><ParaValue>$v</ParaValue>" } +
+            "</Instance>"
+
+    private fun parseForm(body: String): Map<String, String> =
+        body.split("&").filter { it.isNotEmpty() }.associate { part ->
+            val kv = part.split("=", limit = 2)
+            URLDecoder.decode(kv[0], "UTF-8") to URLDecoder.decode(kv.getOrElse(1) { "" }, "UTF-8")
+        }
+
+    private fun respond(body: String, contentType: String = "text/xml; charset=utf-8"): FakeResponse =
+        FakeResponse(body, contentType)
+
+    private fun respond(body: String, contentType: String, extraHeaders: Map<String, String>): FakeResponse =
+        FakeResponse(body, contentType, extraHeaders)
+
+    private fun handle(req: FakeRequest): FakeResponse {
+        totalRequests.incrementAndGet()
+        return try {
+            val type = req.query["_type"]
+            val tag = req.query["_tag"].orEmpty()
+            val path = req.path
+            val method = req.method
+            when {
+                path == "/" && method == "GET" && type == null -> respond(
+                    "<html><script>var pub = \"${pemWithLiteralNewlines()}\";</script>" +
+                        "<input type=\"hidden\" name=\"_sessionTOKEN\" value=\"\"></html>", "text/html; charset=utf-8"
+                )
+                type == "loginData" && tag == "login_entry" && method == "GET" ->
+                    respond("""{"sess_token":"$preLoginToken"}""", "application/json")
+                type == "loginData" && tag == "login_token" ->
+                    respond("<ajax_response_xml_root>$loginToken</ajax_response_xml_root>")
+                type == "loginData" && tag == "login_entry" && method == "POST" -> {
+                    loginPosts.incrementAndGet()
+                    val form = parseForm(req.body)
+                    val expectedHash = ZteH188aParser.sha256Hex(correctPassword + loginToken)
+                    val ok = form["Password"] == expectedHash &&
+                        form["_sessionTOKEN"] == preLoginToken &&
+                        form["action"] == "login"
+                    if (lockout) {
+                        respond(
+                            """{"lockingTime":30,"sess_token":"","loginErrType":"lock"}""",
+                            "application/json",
+                        )
+                    } else if (ok) {
+                        // Deliberately lowercase header name: cookie handling
+                        // must be case-insensitive (PR #1 port).
+                        respond(
+                            """{"login_need_refresh":false,"sess_token":"$sessionToken","loginErrType":""}""",
+                            "application/json",
+                            mapOf("set-cookie" to "sess=abc123; Path=/"),
+                        )
+                    } else {
+                        respond(
+                            """{"sess_token":"","loginErrType":"auth","login_need_refresh":false}""",
+                            "application/json",
+                        )
+                    }
+                }
+                type == "loginData" && tag == "logout_entry" ->
+                    respond("""{"sess_token":""}""", "application/json")
+                type == "hiddenData" && tag == "msgShow_beforeLogin" -> {
+                    val body = fullInstance(
+                        "", "SoftwareVer" to softwareVer, "HardwareVer" to "V2.1.1",
+                        "IPAddress" to "203.0.113.7", "SerialNumber" to "SYNTHSER123",
+                        "dwV4AddrUpTime" to "7200",
+                    )
+                    respond(body)
+                }
+                type == "menuView" -> {
+                    viewsOpened.add(tag)
+                    val escaped = viewToken.map { "\\x%02x".format(it.code) }.joinToString("")
+                    respond(
+                        "<html><script>var _sessionTmpToken = \"$escaped\";</script></html>",
+                        "text/html; charset=utf-8",
+                    )
+                }
+                type == "menuData" && method == "GET" -> handleMenuDataGet(req, tag)
+                type == "menuData" && method == "POST" -> handleMenuDataPost(req, tag)
+                else -> respond(xml("IF_ERRORID" to "0", "IF_ERRORSTR" to "SUCC"))
+            }
+        } catch (e: Exception) {
+            FakeResponse("fake error: ${e.message}")
+        }
+    }
+
+    private fun handleMenuDataGet(req: FakeRequest, tag: String): FakeResponse {
+        if (tag == expireFirstDataTag && !expiredOnce) {
+            expiredOnce = true
+            viewsOpened.remove(tag)
+            return respond(
+                "<html><input name=\"Frm_Password\" type=\"password\"></html>",
+                "text/html; charset=utf-8",
+            )
+        }
+        val body = when (tag) {
+            "dsl_interface_status_lua.lua" -> fullInstance(
+                "DEV.DSL", "Status" to "Showtime",
+                "Downstream_current_rate" to "51234", "Upstream_current_rate" to "10240",
+                "Downstream_max_rate" to "80000", "Upstream_max_rate" to "20000",
+                "Downstream_noise_margin" to "145", "Upstream_noise_margin" to "120",
+                "Downstream_attenuation" to "25", "Upstream_attenuation" to "180",
+                "DownCrc_errors" to "3",
+            )
+            "wan_dsluser_config_lua.lua" -> fullInstance("DEV.WAN", "XdslMode" to "VDSL2")
+            "wlan_status_lua.lua" -> fullInstance(
+                "DEV.WIFI.APN", "Band" to "2.4GHz", "ESSID" to "FakeHome",
+                "Enable" to "1", "ChannelInUsed" to "6",
+                "WPAAuthMode" to "WPA2PSK", "WPAEncryptType" to "AES",
+                "WLANViewName" to "WLAN1",
+            )
+            "wlan_basiconoff_lua.lua" -> fullInstance(
+                "DEV.WIFI.RDN", "Band" to "2.4GHz", "RadioStatus" to "1",
+            )
+            "dhcp4s_dhcphostinfo_m.lua" -> fullInstance(
+                "DEV.HOST",
+                "OBJ_DHCPHOSTINFO_ID.MACAddr" to "AA:BB:CC:DD:EE:99",
+                "OBJ_DHCPHOSTINFO_ID.IPAddr" to "192.168.1.20",
+                "OBJ_DHCPHOSTINFO_ID.HostName" to "FakeDevice",
+                "OBJ_DHCPHOSTINFO_ID.PhyPortName" to "wlan0",
+            )
+            "dhcp4s_dhcpbasiccfg_lua.lua" -> fullInstance(
+                "DEV.DHCP", "DNSServer1" to dnsPrimary, "DNSServer2" to dnsSecondary,
+                "DnsServerSource" to "1", "ServerEnable" to "1",
+            )
+            else -> xml("IF_ERRORID" to "0", "IF_ERRORSTR" to "SUCC")
+        }
+        return respond(body)
+    }
+
+    private fun handleMenuDataPost(req: FakeRequest, tag: String): FakeResponse {
+        menuDataPosts.incrementAndGet()
+        val bodyText = req.body
+        lastPostBody = bodyText
+        lastCheckHeader = req.headers["check"]
+        if (tag == "dhcp4s_dhcpbasiccfg_lua.lua" && !ignoreDnsWrites) {
+            val form = parseForm(bodyText)
+            form["DNSServer1"]?.takeIf { it.isNotEmpty() }?.let { dnsPrimary = it }
+            form["DNSServer2"]?.let { dnsSecondary = it }
+        }
+        return respond(xml("IF_ERRORID" to "0", "IF_ERRORSTR" to "SUCC"))
+    }
+
+    // ------------------------------------------------------------------- tests
+
+    @Test
+    fun snapshot_happyPath_singleLogin() = runBlocking {
+        val snap = client().snapshot()
+        assertEquals("FakeHome", snap.wifi.ssid)
+        assertEquals(51.2, snap.dsl.downstreamMbps, 0.001)
+        assertEquals("1.1.1.1", snap.primaryDns)
+        assertEquals(1, snap.devices.size)
+        assertEquals(1, loginPosts.get())
+    }
+
+    @Test
+    fun snapshot_concurrentShareOneLogin() = runBlocking {
+        val c = client()
+        val results = (1..3).map { async(Dispatchers.Default) { c.snapshot() } }.awaitAll()
+        assertEquals(3, results.size)
+        assertEquals(1, loginPosts.get())
+    }
+
+    @Test
+    fun wrongPassword_exactlyOneAttempt() = runBlocking {
+        val result = client(password = "wrong-pass").testConnection()
+        assertTrue(result.isFailure)
+        assertTrue(result.exceptionOrNull()!!.message!!.contains("غير صحيحة"))
+        assertEquals(1, loginPosts.get())
+    }
+
+    @Test
+    fun lockout_noRetry() = runBlocking {
+        lockout = true
+        val result = client().testConnection()
+        assertTrue(result.isFailure)
+        assertTrue(result.exceptionOrNull()!!.message!!.contains("مقفل"))
+        assertEquals(1, loginPosts.get())
+    }
+
+    @Test
+    fun expiredData_reloginAndRetryOnce() = runBlocking {
+        expireFirstDataTag = "dsl_interface_status_lua.lua"
+        val snap = client().snapshot()
+        assertEquals("FakeHome", snap.wifi.ssid)
+        // initial login + exactly one re-login
+        assertEquals(2, loginPosts.get())
+    }
+
+    @Test
+    fun firmwareGate_blocksDnsWrite() = runBlocking {
+        softwareVer = "SOME-OTHER-FIRMWARE"
+        val result = client(writes = true).updateDns("9.9.9.9", "")
+        assertTrue(result.isFailure)
+        assertTrue(result.exceptionOrNull()!!.message!!.contains("غير مدعوم") ||
+            result.exceptionOrNull()!!.message!!.contains("يدعم"))
+        assertEquals(0, menuDataPosts.get())
+    }
+
+    @Test
+    fun dnsApplyAndRestore_withCheckHeaderVerified() = runBlocking {
+        val c = client(writes = true)
+        val applied = c.applyDnsAndGetPrevious("9.9.9.9", "149.112.112.112")
+        assertTrue(applied.isSuccess)
+        assertEquals("1.1.1.1", applied.getOrThrow().primary)
+        assertEquals("9.9.9.9", dnsPrimary)
+        // Check header must be RSA encryption of sha256(post body)
+        val body = lastPostBody!!
+        val check = lastCheckHeader!!
+        val cipher = Cipher.getInstance("RSA/ECB/PKCS1Padding")
+        cipher.init(Cipher.DECRYPT_MODE, keyPair.private)
+        val decrypted = cipher.doFinal(Base64.getDecoder().decode(check)).toString(Charsets.UTF_8)
+        assertEquals(ZteH188aParser.sha256Hex(body), decrypted)
+        assertTrue(body.endsWith("&_sessionTOKEN=$viewToken"))
+
+        val restored = c.restoreDns("1.1.1.1", "1.0.0.1")
+        assertTrue(restored.isSuccess)
+        assertEquals("1.1.1.1", dnsPrimary)
+    }
+
+    @Test
+    fun dnsIgnoredWrite_countsAsFailure() = runBlocking {
+        ignoreDnsWrites = true
+        val result = client(writes = true).updateDns("9.9.9.9", "")
+        assertTrue(result.isFailure)
+        assertTrue(result.exceptionOrNull()!!.message!!.contains("لم يتم تأكيد"))
+    }
+
+    @Test
+    fun betaWrites_failClosedWithoutPosting() = runBlocking {
+        val result = client(writes = false).updateDns("9.9.9.9", "")
+        assertTrue(result.isFailure)
+        assertEquals(0, menuDataPosts.get())
+    }
+
+    @Test
+    fun wifiValidation_happensBeforeAnyNetwork() = runBlocking {
+        val c = client()
+        val ssidTooLong = "x".repeat(33)
+        val bad = c.updateWifi(WifiUpdate(ssid = ssidTooLong, password = "valid-password", enabled = true))
+        assertTrue(bad.isFailure)
+        assertEquals(0, totalRequests.get())
+
+        val badPass = c.updateWifi(WifiUpdate(ssid = "ValidName", password = "short", enabled = true))
+        assertTrue(badPass.isFailure)
+        assertEquals(0, totalRequests.get())
+    }
+
+    @Test
+    fun wifiValidInput_reachesHonestBetaFailure() = runBlocking {
+        val result = client().updateWifi(
+            WifiUpdate(ssid = "ValidName", password = "valid-password", enabled = true),
+        )
+        assertTrue(result.isFailure)
+        assertTrue(result.exceptionOrNull()!!.message!!.contains("البيتا") ||
+            result.exceptionOrNull()!!.message!!.contains("غير مفعّل"))
+        assertTrue(totalRequests.get() > 0)
+    }
+
+    @Test
+    fun passwordProvider_isLazy() = runBlocking {
+        val calls = AtomicInteger(0)
+        val session = ZteRouterSession(
+            baseUrl = baseUrl,
+            username = "vodafone",
+            passwordProvider = { calls.incrementAndGet(); correctPassword },
+            enforcePinning = false,
+        )
+        val c = ZteH188aClient(
+            gatewayIp = "127.0.0.1",
+            username = "vodafone",
+            passwordProvider = { calls.incrementAndGet(); correctPassword },
+            writesEnabledFlag = false,
+            sessionOverride = session,
+        )
+        assertEquals(0, calls.get())
+        assertTrue(c.testConnection().isSuccess)
+        assertTrue(calls.get() >= 1)
+    }
+
+    @Test
+    fun cleartextBlocked_hasDedicatedArabicMessage() {
+        val msg = ZteRouterSession.describeNetworkError(
+            java.net.UnknownServiceException("CLEARTEXT communication not permitted"),
+            "192.168.1.1",
+        )
+        assertTrue(msg.contains("غير مشفر"))
+        assertFalse(msg.contains("CLEARTEXT"))
+    }
+}

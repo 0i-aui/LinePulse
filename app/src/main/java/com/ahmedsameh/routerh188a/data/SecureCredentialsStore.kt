@@ -5,29 +5,15 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import java.security.KeyStore
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-data class DailyUsageDelta(
-    val date: String,
-    val rxMb: Int,
-    val txMb: Int,
-    val hasMeasuredDelta: Boolean,
-) {
-    val totalMb: Int
-        get() = (rxMb.toLong() + txMb.toLong()).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
-}
-
 /**
  * Stores router connection settings locally and encrypts the router password
  * using an AES-256-GCM key held inside the Android Keystore.
  *
- * Also tracks local daily WAN counter deltas without fake quota defaults.
  */
 class SecureCredentialsStore(context: Context) {
 
@@ -37,15 +23,12 @@ class SecureCredentialsStore(context: Context) {
         val rawTheme = prefs.getString(KEY_THEME_MODE, ThemeMode.SYSTEM.name)
         val themeMode = ThemeMode.entries.firstOrNull { it.name == rawTheme } ?: ThemeMode.SYSTEM
         val onboardingDone = prefs.getBoolean(KEY_ONBOARDING_DONE, false)
-        // Fresh installs default to false (no silent demo data before user chooses in onboarding).
-        val defaultDemo = false
         return RouterConnectionSettings(
             gatewayIp = prefs.getString(KEY_GATEWAY_IP, RouterConnectionSettings.DEFAULT_GATEWAY_IP)
                 ?: RouterConnectionSettings.DEFAULT_GATEWAY_IP,
             username = prefs.getString(KEY_USERNAME, RouterConnectionSettings.DEFAULT_USERNAME)
                 ?: RouterConnectionSettings.DEFAULT_USERNAME,
             hasSavedPassword = !prefs.getString(KEY_PASSWORD_ENC, null).isNullOrEmpty(),
-            useDemoMode = prefs.getBoolean(KEY_DEMO_MODE, defaultDemo),
             themeMode = themeMode,
             onboardingCompleted = onboardingDone,
             requireLockForSensitiveActions = prefs.getBoolean(KEY_REQUIRE_LOCK, false),
@@ -69,13 +52,11 @@ class SecureCredentialsStore(context: Context) {
         gatewayIp: String,
         username: String,
         newPassword: String?,
-        useDemoMode: Boolean,
         themeMode: ThemeMode? = null,
     ): Boolean {
         val editor = prefs.edit()
             .putString(KEY_GATEWAY_IP, gatewayIp.trim().ifEmpty { RouterConnectionSettings.DEFAULT_GATEWAY_IP })
             .putString(KEY_USERNAME, username.trim().ifEmpty { RouterConnectionSettings.DEFAULT_USERNAME })
-            .putBoolean(KEY_DEMO_MODE, useDemoMode)
             .putBoolean(KEY_ONBOARDING_DONE, true)
 
         if (themeMode != null) {
@@ -100,11 +81,23 @@ class SecureCredentialsStore(context: Context) {
         return passwordSavedOk
     }
 
-    fun completeOnboarding(useDemoMode: Boolean) {
+    fun completeOnboarding() {
         prefs.edit()
             .putBoolean(KEY_ONBOARDING_DONE, true)
-            .putBoolean(KEY_DEMO_MODE, useDemoMode)
+            .remove("demo_mode")
             .apply()
+    }
+
+    /** Saved SHA-256 fingerprint of the router certificate (first-use pin). */
+    fun loadCertificatePin(): String? =
+        prefs.getString(KEY_CERT_PIN, null)?.takeIf { it.isNotBlank() }
+
+    fun saveCertificatePin(pin: String) {
+        prefs.edit().putString(KEY_CERT_PIN, pin.trim()).apply()
+    }
+
+    fun clearCertificatePin() {
+        prefs.edit().remove(KEY_CERT_PIN).apply()
     }
 
     fun saveSecurityOptions(requireLock: Boolean, enableFlagSecure: Boolean) {
@@ -118,44 +111,6 @@ class SecureCredentialsStore(context: Context) {
      * Records a real cumulative WAN counter sample and accumulates today's local delta.
      * Never call this with mock/demo data.
      */
-    fun recordUsageSample(rxMb: Int, txMb: Int): DailyUsageDelta {
-        val today = todayIso()
-        val savedDate = prefs.getString(KEY_USAGE_DATE, null)
-        val hasLast = prefs.contains(KEY_LAST_RX_MB) && prefs.contains(KEY_LAST_TX_MB)
-        val lastRx = prefs.getInt(KEY_LAST_RX_MB, 0)
-        val lastTx = prefs.getInt(KEY_LAST_TX_MB, 0)
-        var dailyRx = if (savedDate == today) prefs.getInt(KEY_DAILY_RX_MB, 0) else 0
-        var dailyTx = if (savedDate == today) prefs.getInt(KEY_DAILY_TX_MB, 0) else 0
-
-        val measured: Boolean
-        if (!hasLast) {
-            measured = false
-        } else {
-            val deltaRx = if (rxMb >= lastRx) rxMb - lastRx else rxMb
-            val deltaTx = if (txMb >= lastTx) txMb - lastTx else txMb
-            dailyRx = (dailyRx.toLong() + deltaRx.coerceAtLeast(0).toLong())
-                .coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
-            dailyTx = (dailyTx.toLong() + deltaTx.coerceAtLeast(0).toLong())
-                .coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
-            measured = true
-        }
-
-        prefs.edit()
-            .putString(KEY_USAGE_DATE, today)
-            .putInt(KEY_LAST_RX_MB, rxMb.coerceAtLeast(0))
-            .putInt(KEY_LAST_TX_MB, txMb.coerceAtLeast(0))
-            .putInt(KEY_DAILY_RX_MB, dailyRx)
-            .putInt(KEY_DAILY_TX_MB, dailyTx)
-            .putBoolean(KEY_USAGE_HAS_DELTA, measured || (savedDate == today && prefs.getBoolean(KEY_USAGE_HAS_DELTA, false)))
-            .apply()
-
-        return DailyUsageDelta(
-            date = today,
-            rxMb = dailyRx,
-            txMb = dailyTx,
-            hasMeasuredDelta = measured || (savedDate == today && prefs.getBoolean(KEY_USAGE_HAS_DELTA, false)),
-        )
-    }
 
     fun saveThemeMode(themeMode: ThemeMode) {
         prefs.edit().putString(KEY_THEME_MODE, themeMode.name).apply()
@@ -186,9 +141,6 @@ class SecureCredentialsStore(context: Context) {
             if (trimmed.isEmpty()) remove(key) else putString(key, trimmed)
         }.apply()
     }
-
-    private fun todayIso(): String =
-        SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
 
     private fun encryptPasswordSafely(plaintext: String): Pair<String, String>? {
         val bytes = plaintext.toByteArray(Charsets.UTF_8)
@@ -240,17 +192,11 @@ class SecureCredentialsStore(context: Context) {
         private const val KEY_USERNAME = "username"
         private const val KEY_PASSWORD_ENC = "password_enc"
         private const val KEY_PASSWORD_IV = "password_iv"
-        private const val KEY_DEMO_MODE = "demo_mode"
         private const val KEY_THEME_MODE = "theme_mode"
         private const val KEY_ONBOARDING_DONE = "onboarding_completed"
         private const val KEY_REQUIRE_LOCK = "require_lock_sensitive"
         private const val KEY_FLAG_SECURE = "enable_flag_secure"
-        private const val KEY_USAGE_DATE = "usage_date"
-        private const val KEY_LAST_RX_MB = "usage_last_rx_mb"
-        private const val KEY_LAST_TX_MB = "usage_last_tx_mb"
-        private const val KEY_DAILY_RX_MB = "usage_daily_rx_mb"
-        private const val KEY_DAILY_TX_MB = "usage_daily_tx_mb"
-        private const val KEY_USAGE_HAS_DELTA = "usage_has_delta"
+        private const val KEY_CERT_PIN = "router_cert_pin_sha256"
         private const val ALIAS_PREFIX = "alias_"
         private const val MAX_ALIAS_LENGTH = 40
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"

@@ -4,7 +4,7 @@ package com.ahmedsameh.routerh188a.data
  * Plain models describing what the dashboard and control tabs show.
  *
  * These are intentionally independent of any router protocol so [ZteH188aClient]
- * and [MockRouterClient] map into the exact same domain types.
+ * maps captured router responses into stable domain types.
  */
 enum class ThemeMode(val label: String) {
     SYSTEM("تلقائي"),
@@ -15,7 +15,7 @@ enum class ThemeMode(val label: String) {
 data class RouterStatus(
     val model: String,
     val firmware: String,
-    /** Human-readable connection state, e.g. mock preview vs. live router. */
+    /** Raw line/connection state as reported by the router. */
     val connectionState: String,
     val uptime: String,
     val serialNumber: String = "--",
@@ -26,16 +26,13 @@ data class RouterStatus(
 data class WifiSettings(
     val ssid: String,
     val band: String,
-    val maxDevices: Int,
-    val signalPercent: Int,
-    val speedLimitMbps: Int?,
     val enabled: Boolean = true,
-    val channel: String = "Auto",
-    val hidden: Boolean = false,
+    val channel: String = "--",
+    val security: String? = null,
     val ssid5g: String? = null,
     val enabled5g: Boolean = false,
-    val channel5g: String = "Auto",
-    val hidden5g: Boolean = false,
+    val channel5g: String? = null,
+    val security5g: String? = null,
     val viewName24g: String? = null,
     val viewName5g: String? = null,
 )
@@ -43,17 +40,10 @@ data class WifiSettings(
 data class WifiUpdate(
     val ssid: String,
     val password: String?,
-    val maxDevices: Int,
-    val speedLimitMbps: Int?,
     val enabled: Boolean,
-    val signalPercent: Int = 100,
-    val channel: String = "Auto",
-    val hidden: Boolean = false,
     val ssid5g: String? = null,
     val password5g: String? = null,
     val enabled5g: Boolean = false,
-    val channel5g: String = "Auto",
-    val hidden5g: Boolean = false,
 )
 
 data class WifiSaveOutcome(
@@ -84,101 +74,13 @@ data class DslInfo(
     val noiseMarginDb: Double,
     val maxDownstreamMbps: Double = 0.0,
     val maxUpstreamMbps: Double = 0.0,
-    val modulation: String = "VDSL2",
+    val modulation: String = "--",
     val upstreamAttenuationDb: Double = 0.0,
     val upstreamNoiseMarginDb: Double = 0.0,
     val crcErrors: Int = 0,
 ) {
-    fun evaluateHealth(): DslHealthReport {
-        val notes = mutableListOf<String>()
-        var score = 100
-
-        val snrStatus = when {
-            noiseMarginDb <= 0.0 -> {
-                score -= 20
-                "غير متاح"
-            }
-            noiseMarginDb >= 12.0 -> "ممتاز"
-            noiseMarginDb >= 8.0 -> {
-                score -= 10
-                "جيد"
-            }
-            noiseMarginDb >= 6.0 -> {
-                score -= 25
-                notes.add("هامش الضوضاء (SNR) على الحافة (${noiseMarginDb} dB) — قد يحدث تقطيع بسيط عند الذروة.")
-                "مقبول"
-            }
-            else -> {
-                score -= 45
-                notes.add("هامش الضوضاء منخفض جدًا (${noiseMarginDb} dB) — راجع سلك التليفون والسبليتر.")
-                "ضعيف"
-            }
-        }
-
-        val attStatus = when {
-            attenuationDb <= 0.0 -> "غير متاح"
-            attenuationDb <= 15.0 -> "ممتاز (قريب من الكابينة)"
-            attenuationDb <= 25.0 -> {
-                score -= 10
-                "جيد"
-            }
-            attenuationDb <= 35.0 -> {
-                score -= 20
-                notes.add("التوهين متوسط إلى مرتفع (${attenuationDb} dB) بسبب المسافة عن الكابينة.")
-                "متوسط"
-            }
-            else -> {
-                score -= 35
-                notes.add("التوهين مرتفع (${attenuationDb} dB) — تأكد من سلامة اللحامات والسلك الأرضي.")
-                "مرتفع"
-            }
-        }
-
-        if (crcErrors >= 100) {
-            score -= 20
-            notes.add("أخطاء CRC مرتفعة ($crcErrors) — يشير لتشويش على الخط أو وصلة رديئة.")
-        } else if (crcErrors > 0) {
-            score -= 5
-        }
-
-        if (maxDownstreamMbps > 0.0 && downstreamMbps > 0.0) {
-            val headroom = maxDownstreamMbps - downstreamMbps
-            if (headroom >= 15.0 && noiseMarginDb >= 10.0) {
-                notes.add("الخط يتحمل سرعة أعلى (الحد الأقصى النظري ${maxDownstreamMbps} Mbps).")
-            } else if (downstreamMbps >= maxDownstreamMbps * 0.95) {
-                notes.add("الخط يعمل قرب أقصى قدرة متاحة حاليًا (${maxDownstreamMbps} Mbps).")
-            }
-        }
-
-        if (notes.isEmpty()) {
-            notes.add("حالة الخط مستقرة ولا توجد مشاكل ظاهرة.")
-        }
-
-        val clampedScore = score.coerceIn(0, 100)
-        val overallLabel = when {
-            clampedScore >= 85 -> "ممتاز"
-            clampedScore >= 65 -> "جيد"
-            clampedScore >= 45 -> "متوسط"
-            else -> "يحتاج فحص"
-        }
-
-        return DslHealthReport(
-            score = clampedScore,
-            overallLabel = overallLabel,
-            snrLabel = snrStatus,
-            attenuationLabel = attStatus,
-            notes = notes,
-        )
-    }
 }
 
-data class DslHealthReport(
-    val score: Int,
-    val overallLabel: String,
-    val snrLabel: String,
-    val attenuationLabel: String,
-    val notes: List<String>,
-)
 
 data class DnsPreset(
     val id: String,
@@ -242,11 +144,7 @@ data class RouterSnapshot(
     val dsl: DslInfo,
     val primaryDns: String,
     val secondaryDns: String,
-    val usageTodayMb: Int,
-    /** True while data comes from [MockRouterClient] instead of a real router. */
-    val isMockData: Boolean,
-    val rxMb: Int = usageTodayMb,
-    val txMb: Int = 0,
+    val dnsSource: String? = null,
     /** Non-empty when one or more router endpoints failed during partial fetch. */
     val sectionErrors: Map<String, String> = emptyMap(),
 )
@@ -255,7 +153,6 @@ data class RouterConnectionSettings(
     val gatewayIp: String = DEFAULT_GATEWAY_IP,
     val username: String = DEFAULT_USERNAME,
     val hasSavedPassword: Boolean = false,
-    val useDemoMode: Boolean = false,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val onboardingCompleted: Boolean = false,
     val requireLockForSensitiveActions: Boolean = false,
@@ -265,29 +162,6 @@ data class RouterConnectionSettings(
         const val DEFAULT_GATEWAY_IP = "192.168.1.1"
         const val DEFAULT_USERNAME = "vodafone"
 
-        /**
-         * Explicit private LAN hosts allowed by network_security_config.xml for cleartext HTTP.
-         * Android's network_security_config.xml does not support CIDR ranges or wildcards,
-         * so any other RFC 1918 gateway IP requires adding its host entry in XML.
-         */
-        val SUPPORTED_GATEWAY_IPS: List<String> = listOf(
-            "192.168.1.1",
-            "192.168.0.1",
-            "192.168.1.254",
-            "192.168.2.1",
-            "192.168.8.1",
-            "192.168.10.1",
-            "192.168.31.1",
-            "192.168.43.1",
-            "192.168.100.1",
-            "192.168.178.1",
-            "10.0.0.1",
-            "10.0.1.1",
-            "172.16.0.1",
-        )
-
-        fun isSupportedGatewayIp(ip: String): Boolean =
-            NetworkValidators.isPrivateLanIpv4(ip) && SUPPORTED_GATEWAY_IPS.contains(ip.trim())
 
         fun isPrivateGatewayIp(ip: String): Boolean =
             NetworkValidators.isPrivateLanIpv4(ip)

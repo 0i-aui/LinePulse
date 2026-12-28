@@ -11,3 +11,6 @@ captures/
 *.apk
 *.aab
 .DS_Store
+.kotlin/
+*.keystore
+*.jks

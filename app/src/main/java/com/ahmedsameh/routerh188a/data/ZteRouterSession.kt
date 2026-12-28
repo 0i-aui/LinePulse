@@ -1,0 +1,517 @@
+package com.ahmedsameh.routerh188a.data
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.net.ConnectException
+import java.net.HttpURLConnection
+import java.net.NoRouteToHostException
+import java.net.SocketTimeoutException
+import java.net.URI
+import java.net.URL
+import java.net.URLEncoder
+import java.net.UnknownHostException
+import java.net.UnknownServiceException
+import java.security.KeyFactory
+import java.security.PublicKey
+import java.security.cert.CertificateException
+import java.security.cert.X509Certificate
+import java.security.spec.X509EncodedKeySpec
+import java.util.Base64
+import java.util.concurrent.ConcurrentHashMap
+import javax.crypto.Cipher
+import javax.net.ssl.HostnameVerifier
+import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.SSLContext
+import javax.net.ssl.TrustManager
+import javax.net.ssl.X509TrustManager
+
+/**
+ * Serialized HTTPS session for the ZTE ZXHN H188A web interface.
+ *
+ * Protocol (proven by owner browser capture, see docs/COMPATIBILITY.md):
+ * 1. GET  /?_type=loginData&_tag=login_entry  -> JSON with pre-login sess_token
+ * 2. GET  /?_type=loginData&_tag=login_token  -> XML one-time token
+ * 3. POST /?_type=loginData&_tag=login_entry  Password=sha256(password+token),
+ *    Username, _sessionTOKEN=sess_token, action=login -> JSON sess_token.
+ *    No Check header on login. Wrong password / lockout never retries.
+ * 4. Reads: GET menuView (embeds _sessionTmpToken) then GET menuData.
+ * 5. Writes: POST menuData with body + "&_sessionTOKEN=" + view token and
+ *    header Check = JSEncrypt-style RSA PKCS#1 v1.5 encryption (base64) of
+ *    sha256hex(body), using the router public key served in the login page.
+ *
+ * Guarantees:
+ * - All requests serialized through one queue; login is single-flight
+ *   with a generation counter (concurrent callers share one login).
+ * - HTTPS only in production with first-use certificate pinning for the
+ *   router host (TOFU). No trust-all manager, no redirects off the
+ *   configured host/scheme/port, POST redirects never followed.
+ * - The router password is obtained lazily inside login on IO via
+ *   passwordProvider (PR #1 port) — never at construction, never logged.
+ * - Response size capped; explicit Arabic errors; no blind write resends
+ *   (a write is resent at most once, only after the router explicitly
+ *   answered session-expired, a login, and a fresh view fetch).
+ */
+class ZteRouterSession(
+    private val baseUrl: String,
+    private val username: String,
+    private val passwordProvider: () -> String,
+    private val pinProvider: () -> String? = { null },
+    private val pinSaver: (String) -> Unit = {},
+    private val enforcePinning: Boolean = true,
+) {
+    private val queueMutex = Mutex()
+    private val authMutex = Mutex()
+    private val cookies = ConcurrentHashMap<String, String>()
+
+    @Volatile
+    private var loggedIn = false
+
+    @Volatile
+    private var loginGeneration: Long = 0
+
+    @Volatile
+    private var lastSessToken: String? = null
+
+    @Volatile
+    private var rsaPublicKey: PublicKey? = null
+
+    private val cleanBaseUrl: String = baseUrl.trim().trimEnd('/')
+
+    private val baseHost: String =
+        runCatching { URI(cleanBaseUrl).host.orEmpty() }.getOrDefault("")
+
+    /** Runs [block] alone against the router (the Lua httpd is single-threaded in practice). */
+    suspend fun <T> serialized(block: suspend () -> T): T = queueMutex.withLock { block() }
+
+    fun isLoggedIn(): Boolean = loggedIn
+
+    fun invalidateSession() {
+        loggedIn = false
+        cookies.clear()
+    }
+
+    // ------------------------------------------------------------------ login
+
+    suspend fun ensureLoggedIn(): Unit = withContext(Dispatchers.IO) {
+        if (loggedIn) return@withContext
+        authMutex.withLock {
+            if (loggedIn) return@withLock
+            loginLocked()
+        }
+    }
+
+    private fun loginLocked() {
+        val password = passwordProvider()
+        if (password.isBlank()) {
+            throw IOException("لم يتم إدخال كلمة سر الراوتر في الإعدادات.")
+        }
+        // Step 1: pre-login sess_token (also harvests the RSA public key
+        // from the login page HTML served at GET /).
+        val entryJson = parseLoginJsonOrThrow(
+            httpGet("/?_type=loginData&_tag=login_entry"),
+            "تعذر قراءة رد الدخول الأولي من الراوتر.",
+        )
+        val preToken = entryJson["sess_token"]?.takeIf { it.isNotBlank() }
+            ?: throw IOException("تعذر الحصول على رمز جلسة الدخول من الراوتر. أعد المحاولة.")
+        harvestPublicKey()
+
+        // Step 2: one-time login token.
+        val loginToken = ZteH188aParser.extractAjaxRootToken(
+            httpGet("/?_type=loginData&_tag=login_token&_=${System.currentTimeMillis()}"),
+        ) ?: throw IOException("تعذر الحصول على رمز الأمان المؤقت من الراوتر.")
+
+        // Step 3: POST login_entry (captured parameter order; no Check header).
+        val hashed = ZteH188aParser.sha256Hex(password + loginToken)
+        val params = linkedMapOf(
+            "Password" to hashed,
+            "Username" to username.trim(),
+            "_sessionTOKEN" to preToken,
+            "action" to "login",
+        )
+        val body = httpPost("/?_type=loginData&_tag=login_entry", params, checkHeader = null)
+        val resp = parseLoginJsonOrThrow(body, "تعذر قراء رد تسجيل الدخول من الراوتر.")
+
+        val lockingTime = resp["lockingTime"]?.toIntOrNull() ?: 0
+        if (lockingTime > 0) {
+            loggedIn = false
+            lastSessToken = null
+            throw IOException("الراوتر مقفل مؤقتًا بسبب محاولات دخول متكررة. انتظر قليلًا ثم حاول مرة واحدة.")
+        }
+        val errType = resp["loginErrType"]?.trim().orEmpty()
+        val newToken = resp["sess_token"]?.takeIf { it.isNotBlank() }
+        if (newToken == null || errType.isNotEmpty()) {
+            loggedIn = false
+            lastSessToken = null
+            // Exactly one attempt: wrong credentials are never resubmitted.
+            throw IOException("اسم المستخدم أو كلمة سر الراوتر غير صحيحة.")
+        }
+        lastSessToken = newToken
+        loggedIn = true
+        loginGeneration++
+    }
+
+    private fun harvestPublicKey() {
+        if (rsaPublicKey != null) return
+        val page = runCatching { httpGet("/") }.getOrNull() ?: return
+        val pem = ZteH188aParser.extractPublicKeyPem(page) ?: return
+        rsaPublicKey = runCatching {
+            val der = Base64.getDecoder().decode(
+                pem.lines().filter { !it.startsWith("-----") }.joinToString(""),
+            )
+            KeyFactory.getInstance("RSA").generatePublic(X509EncodedKeySpec(der))
+        }.getOrNull()
+    }
+
+    private fun parseLoginJsonOrThrow(body: String, errorMessage: String): Map<String, String> {
+        if (body.isBlank()) throw IOException(errorMessage)
+        val parsed = ZteH188aParser.parseLoginJson(body)
+        if (parsed.isEmpty()) throw IOException(errorMessage)
+        return parsed
+    }
+
+    // ------------------------------------------------------------- fetch/post
+
+    /** Device/firmware info (works pre-login too, as captured). */
+    suspend fun fetchGateInfo(): Map<String, String> = withContext(Dispatchers.IO) {
+        val body = httpGet("/?_type=hiddenData&_tag=msgShow_beforeLogin")
+        ZteH188aParser.parseFlatParams(body)
+    }
+
+    /**
+     * View-then-data read. Opens the menuView page first (as the browser
+     * does); if the data response looks like an expired session, logs in
+     * once, reopens the view, and retries the GET exactly once.
+     */
+    suspend fun fetchSection(viewTag: String, dataTag: String): String = withContext(Dispatchers.IO) {
+        ensureLoggedIn()
+        val generationAtStart = loginGeneration
+        fetchViewToken(viewTag)
+        var body = httpGet(menuDataPath(dataTag))
+        if (ZteH188aParser.isSessionExpiredResponse(body, expectXmlParams = true)) {
+            reloginOnceIfGenerationUnchanged(generationAtStart)
+            fetchViewToken(viewTag)
+            body = httpGet(menuDataPath(dataTag))
+            if (ZteH188aParser.isSessionExpiredResponse(body, expectXmlParams = true)) {
+                throw IOException("انتهت جلسة الراوتر وتعذر استعادتها. أعد فتح التطبيق وحاول مجددًا.")
+            }
+        }
+        body
+    }
+
+    /**
+     * Token+Check protected POST. The session token is appended to the
+     * body exactly as the router JS does ("&_sessionTOKEN=" + token) and
+     * Check encrypts sha256hex of that final body.
+     */
+    suspend fun postSection(
+        viewTag: String,
+        dataTag: String,
+        params: LinkedHashMap<String, String>,
+        resendOnExpired: Boolean = true,
+    ): String = withContext(Dispatchers.IO) {
+        ensureLoggedIn()
+        val generationAtStart = loginGeneration
+        var attempt = 0
+        var outcome: String? = null
+        while (outcome == null) {
+            attempt++
+            val token = fetchViewToken(viewTag)
+                ?: throw IOException("تعذر قراءة رمز الجلسة من صفحة الراوتر ($viewTag).")
+            val bodyParams = LinkedHashMap(params)
+            val encoded = encodeForm(bodyParams)
+            val finalBody = if (encoded.isEmpty()) "_sessionTOKEN=$token" else "$encoded&_sessionTOKEN=$token"
+            val response = httpPostRaw(
+                path = menuDataPath(dataTag, withTimestamp = false),
+                body = finalBody,
+                checkHeader = computeCheckHeader(finalBody),
+            )
+            when (val result = ZteH188aParser.parseActionResult(response)) {
+                is ZteH188aParser.ActionResult.Success -> outcome = response
+                is ZteH188aParser.ActionResult.Error -> throw IOException(result.message)
+                is ZteH188aParser.ActionResult.SessionExpired -> {
+                    if (!resendOnExpired || attempt >= 2) {
+                        throw IOException("انتهت جلسة الراوتر أثناء التنفيذ. لم يتم إعادة إرسال التعديل تلقائيًا — حاول مرة أخرى يدويًا.")
+                    }
+                    // The router explicitly refused this attempt as expired,
+                    // so nothing was applied; one resend after fresh login
+                    // + view is the captured browser behavior, not blind.
+                    reloginOnceIfGenerationUnchanged(generationAtStart)
+                }
+            }
+        }
+        outcome ?: throw IOException("تعذر تنفيذ طلب الراوتر.")
+    }
+
+    suspend fun logout() = withContext(Dispatchers.IO) {
+        if (!loggedIn && cookies.isEmpty()) return@withContext
+        try {
+            val token = lastSessToken
+            val params = linkedMapOf("IF_LogOff" to "1")
+            if (token != null) params["_sessionTOKEN"] = token
+            httpPost("/?_type=loginData&_tag=logout_entry", params, checkHeader = null)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Best-effort: local session is dropped either way.
+        } finally {
+            loggedIn = false
+            cookies.clear()
+            lastSessToken = null
+        }
+    }
+
+    private fun menuDataPath(dataTag: String, withTimestamp: Boolean = true): String {
+        val ts = if (withTimestamp) "&_=${System.currentTimeMillis()}" else ""
+        return "/?_type=menuData&_tag=$dataTag$ts"
+    }
+
+    private fun fetchViewToken(viewTag: String): String? {
+        val page = httpGet("/?_type=menuView&_tag=$viewTag")
+        return ZteH188aParser.extractSessionTmpToken(page)
+    }
+
+    private fun reloginOnceIfGenerationUnchanged(generationAtStart: Long) {
+        authMutex.tryLock()
+        try {
+            if (loginGeneration == generationAtStart) {
+                loggedIn = false
+                loginLocked()
+            }
+        } finally {
+            if (authMutex.isLocked) authMutex.unlock()
+        }
+    }
+
+    private fun computeCheckHeader(body: String): String {
+        val key = rsaPublicKey ?: run {
+            harvestPublicKey()
+            rsaPublicKey
+        } ?: throw IOException("تعذر قراءة المفتاح العام للراوتر. لا يمكن تأمين التعديلات.")
+        val sha = ZteH188aParser.sha256Hex(body)
+        val cipher = Cipher.getInstance("RSA/ECB/PKCS1Padding")
+        cipher.init(Cipher.ENCRYPT_MODE, key)
+        val encrypted = cipher.doFinal(sha.toByteArray(Charsets.UTF_8))
+        return Base64.getEncoder().encodeToString(encrypted)
+    }
+
+    private fun encodeForm(params: Map<String, String>): String =
+        params.entries.joinToString("&") { (k, v) ->
+            "${URLEncoder.encode(k, "UTF-8")}=${URLEncoder.encode(v, "UTF-8")}"
+        }
+
+    // --------------------------------------------------------------- HTTP core
+
+    private fun httpGet(path: String, redirectDepth: Int = 0): String {
+        val conn = openConnection(path, method = "GET")
+        conn.setRequestProperty("Accept", "application/xml, text/html, */*")
+        conn.setRequestProperty("X-Requested-With", "XMLHttpRequest")
+        return execute(conn, isPost = false, redirectDepth = redirectDepth)
+    }
+
+    private fun httpPost(
+        path: String,
+        params: Map<String, String>,
+        checkHeader: String?,
+    ): String = httpPostRaw(path, encodeForm(params), checkHeader)
+
+    private fun httpPostRaw(path: String, body: String, checkHeader: String?): String {
+        val bytes = body.toByteArray(Charsets.UTF_8)
+        val conn = openConnection(path, method = "POST")
+        conn.doOutput = true
+        conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
+        conn.setRequestProperty("X-Requested-With", "XMLHttpRequest")
+        if (!checkHeader.isNullOrEmpty()) {
+            conn.setRequestProperty("Check", checkHeader)
+        }
+        conn.setFixedLengthStreamingMode(bytes.size)
+        conn.outputStream.use { it.write(bytes) }
+        return execute(conn, isPost = true, redirectDepth = 0)
+    }
+
+    private fun openConnection(path: String, method: String): HttpURLConnection {
+        val url = URL("$cleanBaseUrl$path")
+        val conn = url.openConnection() as HttpURLConnection
+        conn.requestMethod = method
+        conn.connectTimeout = CONNECT_TIMEOUT_MS
+        conn.readTimeout = READ_TIMEOUT_MS
+        conn.instanceFollowRedirects = false
+        if (enforcePinning && conn is HttpsURLConnection) {
+            conn.sslSocketFactory = pinnedSslContext().socketFactory
+            conn.hostnameVerifier = HostnameVerifier { hostname, _ ->
+                hostname.equals(baseHost, ignoreCase = true)
+            }
+        }
+        attachCookies(conn)
+        return conn
+    }
+
+    private fun attachCookies(conn: HttpURLConnection) {
+        if (cookies.isNotEmpty()) {
+            conn.setRequestProperty(
+                "Cookie",
+                cookies.entries.joinToString("; ") { "${it.key}=${it.value}" },
+            )
+        }
+    }
+
+    /**
+     * Case-insensitive Set-Cookie handling (PR #1 port) while preserving
+     * the existing expiry semantics: empty value or Max-Age=0 removes.
+     */
+    private fun absorbCookies(conn: HttpURLConnection) {
+        val fields = runCatching { conn.headerFields }.getOrNull() ?: return
+        for ((name, values) in fields) {
+            if (name == null || !name.equals("Set-Cookie", ignoreCase = true)) continue
+            for (rawCookie in values.orEmpty()) {
+                val pair = rawCookie.substringBefore(";").split("=", limit = 2)
+                if (pair.size != 2) continue
+                val cookieName = pair[0].trim()
+                val value = pair[1].trim()
+                val expired = rawCookie.contains("Max-Age=0", ignoreCase = true) || value.isEmpty()
+                if (expired) {
+                    cookies.remove(cookieName)
+                } else if (cookieName.isNotEmpty()) {
+                    cookies[cookieName] = value
+                }
+            }
+        }
+    }
+
+    private fun execute(conn: HttpURLConnection, isPost: Boolean, redirectDepth: Int): String {
+        try {
+            val code = conn.responseCode
+            absorbCookies(conn)
+
+            if (code in 300..399) {
+                val location = conn.getHeaderField("Location")?.trim()
+                if (isPost || location.isNullOrEmpty() || redirectDepth >= MAX_REDIRECTS) {
+                    throw IOException(
+                        "أرسل الراوتر إعادة توجيه غير متوقعة (HTTP $code). قد تكون الجلسة انتهت.",
+                    )
+                }
+                val resolved = runCatching { URI(cleanBaseUrl).resolve(location) }.getOrNull()
+                    ?: throw IOException("أرسل الراوتر رابط إعادة توجيه غير صالح (HTTP $code).")
+                val baseUri = runCatching { URI(cleanBaseUrl) }.getOrNull()
+                val sameHost = resolved.host.equals(baseUri?.host, ignoreCase = true)
+                val sameScheme = resolved.scheme.equals(baseUri?.scheme, ignoreCase = true)
+                val samePort = effectivePort(resolved) == effectivePort(baseUri)
+                if (!sameHost || !sameScheme || !samePort) {
+                    throw IOException("تم رفض إعادة توجيه خارج الراوتر ($code → ${resolved.host}) لأسباب أمنية.")
+                }
+                val nextPath = buildString {
+                    append(resolved.rawPath?.ifEmpty { "/" } ?: "/")
+                    if (!resolved.rawQuery.isNullOrEmpty()) append('?').append(resolved.rawQuery)
+                }
+                conn.disconnect()
+                return httpGet(nextPath, redirectDepth = redirectDepth + 1)
+            }
+
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val body = stream?.use { readBoundedUtf8(it, MAX_RESPONSE_BYTES) }.orEmpty()
+            if (code >= 400) {
+                throw IOException("استجابة خطأ من الراوتر (HTTP $code)")
+            }
+            return body
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun effectivePort(uri: URI?): Int {
+        if (uri == null) return -1
+        if (uri.port != -1) return uri.port
+        return when (uri.scheme?.lowercase()) {
+            "https" -> 443
+            "http" -> 80
+            else -> -1
+        }
+    }
+
+    private fun readBoundedUtf8(stream: java.io.InputStream, maxBytes: Int): String {
+        val buffer = ByteArray(8 * 1024)
+        val out = ByteArrayOutputStream()
+        var total = 0
+        while (true) {
+            val read = stream.read(buffer)
+            if (read == -1) break
+            total += read
+            if (total > maxBytes) {
+                throw IOException("حجم استجابة الراوتر أكبر من الحد المسموح.")
+            }
+            out.write(buffer, 0, read)
+        }
+        return out.toString(Charsets.UTF_8.name())
+    }
+
+    // ----------------------------------------------------------------- pinning
+
+    private val pinnedContext: SSLContext by lazy {
+        SSLContext.getInstance("TLS").apply {
+            init(null, arrayOf(PinningTrustManager()), java.security.SecureRandom())
+        }
+    }
+
+    private fun pinnedSslContext(): SSLContext = pinnedContext
+
+    /**
+     * First-use (TOFU) pinning for the router host only: the first
+     * certificate seen is pinned; any later change is a hard error.
+     * There is deliberately no trust-all path.
+     */
+    private inner class PinningTrustManager : X509TrustManager {
+        override fun checkClientTrusted(chain: Array<out X509Certificate>, authType: String) {
+            throw CertificateException("جهاز العميل غير موثوق.")
+        }
+
+        override fun checkServerTrusted(chain: Array<out X509Certificate>, authType: String) {
+            if (chain.isEmpty()) throw CertificateException("لم يقدم الراوتر شهادة.")
+            val digest = java.security.MessageDigest.getInstance("SHA-256")
+                .digest(chain[0].encoded)
+            val pin = digest.joinToString("") { "%02x".format(java.util.Locale.US, it) }
+            val saved = pinProvider()
+            if (saved.isNullOrBlank()) {
+                pinSaver(pin)
+            } else if (!saved.equals(pin, ignoreCase = true)) {
+                throw CertificateException(
+                    "تغيرت شهادة الراوتر عن أول اتصال. تم رفض الاتصال لحمايتك؛ " +
+                        "إن كان الراوتر جديدًا أو استُبدل، امسح تثبيت الشهادة من الإعدادات ثم أعد المحاولة.",
+                )
+            }
+        }
+
+        override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+    }
+
+    companion object {
+        private const val CONNECT_TIMEOUT_MS = 5_000
+        private const val READ_TIMEOUT_MS = 10_000
+        private const val MAX_RESPONSE_BYTES = 2 * 1024 * 1024
+        private const val MAX_REDIRECTS = 2
+
+        /**
+         * Arabic error mapping. Includes the PR #1 port: a dedicated
+         * message when Android blocks the connection (cleartext policy),
+         * instead of leaking the raw platform exception text.
+         */
+        fun describeNetworkError(error: Throwable, gatewayLabel: String): String = when (error) {
+            is UnknownServiceException ->
+                "منع نظام أندرويد هذا الاتصال لأنه غير مشفر. التطبيق يتصل بالراوتر عبر HTTPS فقط — " +
+                    "تأكد من عنوان البوابة على الشبكة المحلية ثم حاول مجددًا."
+            is SocketTimeoutException ->
+                "الراوتر ($gatewayLabel) لا يستجيب — انتهت مهلة الاتصال. تأكد من اتصالك بشبكة الواي فاي."
+            is NoRouteToHostException, is UnknownHostException ->
+                "تعذر الوصول للشبكة المحلية ($gatewayLabel). تأكد أن الهاتف متصل بواي فاي الراوتر وليس بيانات الموبايل."
+            is ConnectException ->
+                "تم رفض الاتصال من ($gatewayLabel). تأكد من صحة عنوان البوابة وأن واجهة الراوتر مفعّلة."
+            is CertificateException ->
+                error.message ?: "شهادة الراوتر غير موثوقة. تم رفض الاتصال لحمايتك."
+            is IllegalArgumentException -> error.message ?: "قيمة غير صالحة."
+            else -> error.message?.takeIf { it.isNotBlank() } ?: "خطأ غير متوقع أثناء الاتصال بالراوتر."
+        }
+    }
+}

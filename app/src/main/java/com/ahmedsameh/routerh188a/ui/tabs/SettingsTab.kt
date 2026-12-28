@@ -30,6 +30,7 @@ import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PowerSettingsNew
@@ -37,6 +38,7 @@ import androidx.compose.material.icons.rounded.Router
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material.icons.rounded.WorkspacePremium
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
@@ -86,13 +88,11 @@ fun SettingsTab(
         gatewayIp: String,
         username: String,
         newPassword: String?,
-        useDemoMode: Boolean,
     ) -> Unit,
     onTestConnection: (
         gatewayIp: String,
         username: String,
         typedPassword: String?,
-        useDemoMode: Boolean,
     ) -> Unit,
     onThemeModeChange: (ThemeMode) -> Unit,
     onSecurityOptionsChange: (requireLock: Boolean, enableFlagSecure: Boolean) -> Unit,
@@ -100,13 +100,12 @@ fun SettingsTab(
     onLogout: () -> Unit,
     onClearPassword: () -> Unit,
     onRebootClick: () -> Unit,
+    onClearCertificatePin: () -> Unit = {},
+    routerFirmware: String? = null,
 ) {
     val context = LocalContext.current
     val ext = LocalRouterColors.current
 
-    var useDemoMode by remember(connectionSettings.useDemoMode) {
-        mutableStateOf(connectionSettings.useDemoMode)
-    }
     var gatewayIp by remember(connectionSettings.gatewayIp) {
         mutableStateOf(connectionSettings.gatewayIp)
     }
@@ -117,8 +116,8 @@ fun SettingsTab(
     var showPassword by remember { mutableStateOf(false) }
 
     val gatewayIsPrivate = RouterConnectionSettings.isPrivateGatewayIp(gatewayIp)
-    val gatewayValid = RouterConnectionSettings.isSupportedGatewayIp(gatewayIp)
-    val gatewayPresets = RouterConnectionSettings.SUPPORTED_GATEWAY_IPS
+    val gatewayValid = RouterConnectionSettings.isPrivateGatewayIp(gatewayIp)
+    val gatewayPresets = listOf("192.168.1.1", "10.0.0.1", "192.168.0.1")
 
     LazyColumn(
         state = listState,
@@ -136,7 +135,7 @@ fun SettingsTab(
             ) {
                 Surface(
                     shape = MaterialTheme.shapes.medium,
-                    color = if (useDemoMode) ext.warningContainer else MaterialTheme.colorScheme.tertiaryContainer,
+                    color = MaterialTheme.colorScheme.tertiaryContainer,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Row(
@@ -146,35 +145,26 @@ fun SettingsTab(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "وضع المعاينة التجريبي (Demo)",
+                                text = "الاتصال المباشر بالراوتر عبر LAN",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
-                                color = if (useDemoMode) ext.onWarningContainer else MaterialTheme.colorScheme.onTertiaryContainer,
+                                color = MaterialTheme.colorScheme.onTertiaryContainer,
                             )
                             Text(
-                                text = if (useDemoMode) {
-                                    "يعرض بيانات تجريبية آمنة بدون راوتر"
-                                } else {
-                                    "الاتصال المباشر بالراوتر عبر LAN"
-                                },
+                                text = "HTTPS فقط مع تثبيت شهادة الراوتر عند أول اتصال",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = if (useDemoMode) {
-                                    ext.onWarningContainer.copy(alpha = 0.85f)
-                                } else {
-                                    MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.85f)
-                                },
+                                color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.85f),
                             )
                         }
-                        Switch(
-                            checked = useDemoMode,
-                            onCheckedChange = { useDemoMode = it },
-                            modifier = Modifier.testTag("demo_mode_switch"),
+                        Icon(
+                            imageVector = Icons.Rounded.Lock,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onTertiaryContainer,
                         )
                     }
                 }
 
-                AnimatedVisibility(visible = !useDemoMode) {
-                    Column {
+                Column {
                         Spacer(Modifier.height(12.dp))
                         LtrTextField(
                             value = gatewayIp,
@@ -182,10 +172,10 @@ fun SettingsTab(
                             label = "عنوان الراوتر (Gateway IP)",
                             keyboardType = KeyboardType.Number,
                             isError = !gatewayValid,
-                            supportingText = when {
-                                !gatewayIsPrivate -> "أدخل عنوان شبكة محلية خاص (مثل 192.168.1.1 أو 10.0.0.1)"
-                                !gatewayValid -> "عنوان LAN خاص لكنه غير مدرج في network_security_config.xml (أندرويد لا يدعم CIDR في HTTP)"
-                                else -> null
+                            supportingText = if (!gatewayIsPrivate) {
+                                "أدخل عنوان شبكة محلية خاص (مثل 192.168.1.1 أو 10.0.0.1)"
+                            } else {
+                                null
                             },
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -193,7 +183,7 @@ fun SettingsTab(
                         )
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            text = "لأسباب أمنية، يسمح أندرويد بـ HTTP المحلي للعناوين المدرجة صراحةً فقط (network_security_config.xml):",
+                            text = "عناوين شائعة للبوابة (يمكنك كتابة أي عنوان LAN خاص):",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -242,7 +232,6 @@ fun SettingsTab(
                                 .fillMaxWidth()
                                 .testTag("router_password_input"),
                         )
-                    }
                 }
 
                 if (connectionSettings.hasSavedPassword) {
@@ -310,20 +299,16 @@ fun SettingsTab(
                                 gatewayIp.trim(),
                                 username.trim(),
                                 passwordInput.takeIf { it.isNotEmpty() },
-                                useDemoMode,
                             )
                             passwordInput = ""
                         },
-                        enabled = !isBusy && (useDemoMode || gatewayValid),
+                        enabled = !isBusy && gatewayValid,
                         modifier = Modifier
                             .weight(1f)
                             .height(48.dp)
                             .testTag("save_connection_button"),
                     ) {
-                        Text(
-                            if (useDemoMode) "حفظ وضع المعاينة" else "حفظ واتصال",
-                            fontWeight = FontWeight.Bold,
-                        )
+                        Text("حفظ واتصال", fontWeight = FontWeight.Bold)
                     }
                     OutlinedButton(
                         onClick = {
@@ -331,10 +316,9 @@ fun SettingsTab(
                                 gatewayIp.trim(),
                                 username.trim(),
                                 passwordInput.takeIf { it.isNotEmpty() },
-                                useDemoMode,
                             )
                         },
-                        enabled = !isBusy && (useDemoMode || gatewayValid),
+                        enabled = !isBusy && gatewayValid,
                         modifier = Modifier
                             .height(48.dp)
                             .testTag("test_connection_button"),
@@ -511,10 +495,23 @@ fun SettingsTab(
                 }
                 Spacer(Modifier.height(10.dp))
                 OutlinedButton(
+                    onClick = onClearCertificatePin,
+                    enabled = !isBusy,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("clear_cert_pin_button"),
+                ) {
+                    Icon(Icons.Rounded.WorkspacePremium, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("إعادة تعيين تثبيت شهادة الراوتر")
+                }
+                Spacer(Modifier.height(10.dp))
+                OutlinedButton(
                     onClick = {
                         val targetIp = gatewayIp.trim().takeIf { NetworkValidators.isValidIpv4(it) }
                             ?: RouterConnectionSettings.DEFAULT_GATEWAY_IP
-                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse("http://$targetIp"))
+                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://$targetIp"))
                         runCatching {
                             context.startActivity(intent)
                         }.onFailure {
@@ -541,7 +538,7 @@ fun SettingsTab(
             ) {
                 InfoRow("الإصدار", BuildConfig.VERSION_NAME, ltrValue = true)
                 InfoRow("الجهاز المستهدف", "Vodafone ZTE ZXHN H188A", ltrValue = true)
-                InfoRow("الفيرموير", "H188A V2.1.1P9N3_VDF", ltrValue = true)
+                InfoRow("الفيرموير (من الراوتر)", routerFirmware ?: "--", ltrValue = true)
             }
         }
     }

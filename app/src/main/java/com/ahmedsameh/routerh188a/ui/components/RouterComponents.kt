@@ -384,67 +384,6 @@ fun SpeedGaugeCard(
         }
     }
 }
-
-@Composable
-fun HealthScoreRing(
-    score: Int,
-    label: String,
-    ringColor: Color,
-    modifier: Modifier = Modifier,
-) {
-    val animatedScore by animateFloatAsState(
-        targetValue = (score / 100f).coerceIn(0f, 1f),
-        animationSpec = tween(durationMillis = 550),
-        label = "health_ring",
-    )
-    val trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
-
-    Box(
-        modifier = modifier.size(86.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Canvas(modifier = Modifier.matchParentSize()) {
-            val stroke = 8.dp.toPx()
-            val inset = stroke / 2f
-            val arcSize = Size(size.width - stroke, size.height - stroke)
-            drawArc(
-                color = trackColor,
-                startAngle = -90f,
-                sweepAngle = 360f,
-                useCenter = false,
-                topLeft = Offset(inset, inset),
-                size = arcSize,
-                style = Stroke(width = stroke, cap = StrokeCap.Round),
-            )
-            drawArc(
-                color = ringColor,
-                startAngle = -90f,
-                sweepAngle = 360f * animatedScore,
-                useCenter = false,
-                topLeft = Offset(inset, inset),
-                size = arcSize,
-                style = Stroke(width = stroke, cap = StrokeCap.Round),
-            )
-        }
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(
-                text = score.toString(),
-                style = MaterialTheme.typography.titleLarge.copy(
-                    fontFamily = JetBrainsMonoFontFamily,
-                    fontWeight = FontWeight.Bold,
-                ),
-                color = ringColor,
-            )
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-            )
-        }
-    }
-}
-
 @Composable
 fun QuickActionTile(
     icon: ImageVector,
@@ -532,93 +471,9 @@ fun LtrTextField(
     }
 }
 
-@Composable
-fun UsageBreakdownBar(
-    rxMb: Int,
-    txMb: Int,
-    modifier: Modifier = Modifier,
-) {
-    val total = (rxMb.toLong() + txMb.toLong()).coerceAtLeast(1L)
-    val rxFraction = (rxMb.toFloat() / total.toFloat()).coerceIn(0f, 1f)
-    val rxColor = MaterialTheme.colorScheme.primary
-    val txColor = MaterialTheme.colorScheme.secondary
-    val trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
-
-    Column(modifier = modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(8.dp)
-                .clip(RoundedCornerShape(50))
-                .background(trackColor),
-        ) {
-            if (rxFraction > 0f) {
-                Box(
-                    modifier = Modifier
-                        .weight(rxFraction.coerceAtLeast(0.02f))
-                        .height(8.dp)
-                        .background(rxColor),
-                )
-            }
-            val txFraction = (1f - rxFraction)
-            if (txFraction > 0f && txMb > 0) {
-                Spacer(Modifier.width(2.dp))
-                Box(
-                    modifier = Modifier
-                        .weight(txFraction.coerceAtLeast(0.02f))
-                        .height(8.dp)
-                        .background(txColor),
-                )
-            }
-        }
-        Spacer(Modifier.height(6.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(rxColor))
-                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                    Text(
-                        text = "↓ ${formatUsage(rxMb)}",
-                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(txColor))
-                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                    Text(
-                        text = "↑ ${formatUsage(txMb)}",
-                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-        }
-    }
-}
-
 fun formatDecimal1(value: Double): String =
     String.format(Locale.US, "%.1f", value)
 
-fun formatUsage(mb: Int): String = when {
-    mb >= 1024 * 1024 -> String.format(Locale.US, "%.2f TB", mb / (1024.0 * 1024.0))
-    mb >= 1024 -> String.format(Locale.US, "%.2f GB", mb / 1024.0)
-    else -> "$mb MB"
-}
-
-/**
- * Copies sensitive router data (WAN IP, MAC address, Wi-Fi QR/password) to the clipboard
- * with Android's sensitive content flag so keyboard previews / clipboard popups hide it.
- */
 fun copySensitiveToClipboard(
     context: android.content.Context,
     label: String,

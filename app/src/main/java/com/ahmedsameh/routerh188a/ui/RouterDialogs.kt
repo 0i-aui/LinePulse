@@ -168,43 +168,7 @@ fun ManualBlockMacDialog(
 }
 
 @Composable
-fun ReconnectWanDialog(
-    isMockData: Boolean,
-    onConfirm: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        icon = { Icon(Icons.Rounded.Sync, contentDescription = null) },
-        title = { Text("إعادة ربط الإنترنت (تغيير IP)؟") },
-        text = {
-            Text(
-                if (isMockData) {
-                    "أنت في وضع المعاينة التجريبي. سيتم محاكاة تغيير عنوان WAN IP فقط."
-                } else {
-                    "سيتم فصل جلسة الإنترنت (PPPoE) وإعادة الاتصال خلال ~10 ثوانٍ للحصول على IP جديد دون إعادة تشغيل الراوتر بالكامل."
-                },
-            )
-        },
-        confirmButton = {
-            Button(
-                onClick = onConfirm,
-                modifier = Modifier.testTag("confirm_reconnect_button"),
-            ) {
-                Text("إعادة الربط")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("إلغاء")
-            }
-        },
-    )
-}
-
-@Composable
 fun RebootRouterDialog(
-    isMockData: Boolean,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -219,13 +183,7 @@ fun RebootRouterDialog(
         },
         title = { Text("إعادة تشغيل الراوتر؟") },
         text = {
-            Text(
-                if (isMockData) {
-                    "أنت في وضع المعاينة التجريبي. سيتم محاكاة إعادة التشغيل فقط."
-                } else {
-                    "سيتم فصل الإنترنت والواي فاي لمدة دقيقة إلى دقيقتين حتى يعيد الراوتر التشغيل."
-                },
-            )
+            Text("سيتم فصل الإنترنت والواي فاي لمدة دقيقة إلى دقيقتين حتى يعيد الراوتر التشغيل.")
         },
         confirmButton = {
             Button(
@@ -249,7 +207,6 @@ fun ApplyDnsDialog(
     currentPrimary: String,
     newPrimary: String,
     newSecondary: String,
-    isMockData: Boolean,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -265,13 +222,9 @@ fun ApplyDnsDialog(
         title = { Text("تغيير إعدادات DNS؟") },
         text = {
             Text(
-                if (isMockData) {
-                    "أنت في وضع المعاينة التجريبي. سيتم محاكاة تغيير DNS فقط."
-                } else {
-                    "سيتم تحديث خوادم DNS على الراوتر من ($currentPrimary) إلى ($newPrimary" +
-                        (if (newSecondary.isNotBlank()) " / $newSecondary" else "") +
-                        "). قد يتأثر تصفح بعض الأجهزة لعدة ثوانٍ حتى تجدد الاتصال."
-                },
+                "سيتم تحديث خوادم DNS على الراوتر من ($currentPrimary) إلى ($newPrimary" +
+                    (if (newSecondary.isNotBlank()) " / $newSecondary" else "") +
+                    "). قد يتأثر تصفح بعض الأجهزة لعدة ثوانٍ حتى تجدد الاتصال.",
             )
         },
         confirmButton = {

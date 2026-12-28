@@ -2,15 +2,35 @@ package com.ahmedsameh.routerh188a.data
 
 import java.security.MessageDigest
 import java.util.Locale
-import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Pure Kotlin parsers and helpers for ZTE ZXHN H188A (V2.1.1P9N3_VDF)
- * Lua httpd XML/HTML responses.
+ * Pure parsers for the Vodafone Egypt ZTE ZXHN H188A web interface
+ * (firmware H188A V2.1.1P9N3_VDF), reconstructed from an owner-provided
+ * browser capture. See docs/COMPATIBILITY.md for the evidence table.
+ *
+ * Proven protocol facts:
+ * - Menu data responses are XML ParaName/ParaValue pairs, optionally
+ *   grouped in Instance elements. There are no invented *_t.lua tags.
+ * - Every menuView page embeds its own _sessionTmpToken assignment
+ *   (a \xNN-escaped numeric string) that must be appended to POST bodies.
+ * - POSTs carry a "Check" header: JSEncrypt (RSA PKCS#1 v1.5) encryption
+ *   of the lowercase hex SHA-256 of the exact POST body including the
+ *   appended _sessionTOKEN, using the router public key served in the
+ *   login page JavaScript.
+ * - Login: GET login_entry returns a pre-login sess_token; GET
+ *   login_token returns a one-time token; Password =
+ *   sha256(plaintext + login_token); POST login_entry with
+ *   Password/Username/_sessionTOKEN/action.
+ *
+ * Nothing in this file invents values: a field the router did not report
+ * stays absent / "--".
  */
 object ZteH188aParser {
 
-    private val xmlTagRegexCache = ConcurrentHashMap<String, Regex>()
+    /** Public firmware identifiers (printed by the router itself). */
+    const val TARGET_SOFTWARE_MARKER = "V2.1.1P9N3_VDF"
+    const val TARGET_HARDWARE_MARKER = "V2.1.1"
+
     private val xmlEntityRegex = Regex("""&(amp|lt|gt|quot|apos|#x[0-9A-Fa-f]+|#[0-9]+);""")
     private val wifiQrSpecialRegex = Regex("""([\\;,:"])""")
 
@@ -24,21 +44,27 @@ object ZteH188aParser {
         setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE),
     )
 
-    private val sessionTokenPatterns = listOf(
-        Regex("""_sessionTmpToken\s*=\s*["']([^"']+)["']"""),
-        Regex("""name=["']_sessionTmpToken["'][^>]*value=["']([^"']+)["']"""),
-        Regex("""<ParaName>_sessionTmpToken</ParaName>\s*<ParaValue>([^<]+)</ParaValue>"""),
-        Regex("""Frm_Logintoken["']?\s*(?:value\s*=|:)\s*["']([^"']+)["']"""),
-        Regex("""getObj\(["']Frm_Logintoken["']\)\.value\s*=\s*["']([^"']+)["']"""),
-        Regex("""<loginToken>([^<]+)</loginToken>"""),
+    private val ajaxRootRegex = Regex(
+        """<ajax_response_xml_root>\s*([^<]*?)\s*</ajax_response_xml_root>""",
+        RegexOption.IGNORE_CASE,
     )
 
-    sealed interface LoginResult {
-        data object Success : LoginResult
-        data object InvalidCredentials : LoginResult
-        data object Locked : LoginResult
-        data class Error(val message: String) : LoginResult
-    }
+    // _sessionTmpToken = "\x33\x36..." (hex-escaped numeric token in page JS)
+    private val sessionTmpEscapedRegex = Regex("""_sessionTmpToken\s*=\s*"((?:\\x[0-9A-Fa-f]{2})+)" """.trim())
+    private val sessionTmpPlainRegex = Regex("""_sessionTmpToken\s*=\s*"([^"]{4,64})"""")
+    private val sessionTmpInputRegex = Regex(
+        """<input[^>]*name=["']_sessionTmpToken["'][^>]*value=["']([^"']+)["']""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val hexEscapeRegex = Regex("""\\x([0-9A-Fa-f]{2})""")
+
+    private val publicKeyRegex = Regex(
+        """-----BEGIN PUBLIC KEY-----[\s\S]*?-----END PUBLIC KEY-----""",
+    )
+
+    private val loginJsonFieldRegex = Regex(
+        """"([A-Za-z0-9_]+)"\s*:\s*(?:"([^"]*)"|(-?\d+)|(true|false))""",
+    )
 
     sealed interface ActionResult {
         data object Success : ActionResult
@@ -51,22 +77,118 @@ object ZteH188aParser {
         return digest.joinToString("") { "%02x".format(Locale.US, it) }
     }
 
-    fun extractToken(body: String): String? {
-        for (pattern in sessionTokenPatterns) {
-            val match = pattern.find(body)
-            if (match != null) {
-                val token = match.groupValues[1].trim()
-                if (token.isNotEmpty()) return token
+    /** Minimal flat JSON reader for the router's simple login responses. */
+    fun parseLoginJson(body: String): Map<String, String> {
+        val out = linkedMapOf<String, String>()
+        for (m in loginJsonFieldRegex.findAll(body)) {
+            val key = m.groupValues[1]
+            val value = when {
+                m.groupValues[2].isNotEmpty() -> m.groupValues[2]
+                m.groupValues[3].isNotEmpty() -> m.groupValues[3]
+                else -> m.groupValues[4]
             }
+            if (key !in out) out[key] = value
+        }
+        return out
+    }
+
+    fun extractAjaxRootToken(body: String): String? =
+        ajaxRootRegex.find(body)?.groupValues?.get(1)?.trim()?.takeIf { it.isNotEmpty() }
+
+    /**
+     * Extracts the per-page session token embedded by menuView pages.
+     * The router ships it as a JS string of \xNN escapes; decode those.
+     */
+    fun extractSessionTmpToken(html: String): String? {
+        sessionTmpEscapedRegex.find(html)?.let { m ->
+            val decoded = hexEscapeRegex.replace(m.groupValues[1]) { match ->
+                match.groupValues[1].toInt(16).toChar().toString()
+            }
+            if (decoded.isNotBlank()) return decoded
+        }
+        sessionTmpPlainRegex.find(html)?.let { m ->
+            val v = m.groupValues[1].trim()
+            if (v.isNotEmpty()) return v
+        }
+        sessionTmpInputRegex.find(html)?.let { m ->
+            val v = m.groupValues[1].trim()
+            if (v.isNotEmpty()) return v
         }
         return null
     }
 
-    private fun extractXmlTag(xml: String, tag: String): String? {
-        val regex = xmlTagRegexCache.getOrPut(tag.lowercase(Locale.US)) {
-            Regex("""<${Regex.escape(tag)}>\s*([^<]*?)\s*</${Regex.escape(tag)}>""", RegexOption.IGNORE_CASE)
+    /**
+     * Extracts the router RSA public key (PEM) from page JavaScript.
+     * In the login page it is a JS string literal with literal "\n"
+     * sequences; normalize those first. This key is public material the
+     * router serves to every browser; it is fetched at runtime, never
+     * embedded from a capture.
+     */
+    fun extractPublicKeyPem(text: String): String? {
+        val normalized = text.replace("\\n", "\n")
+        return publicKeyRegex.find(normalized)?.value?.trim()?.takeIf { it.isNotEmpty() }
+    }
+
+    fun parseXmlInstances(xml: String): List<Map<String, String>> {
+        val instances = instanceRegex.findAll(xml).map { instanceMatch ->
+            val block = instanceMatch.groupValues[1]
+            buildMap {
+                for (pair in paraPairRegex.findAll(block)) {
+                    put(pair.groupValues[1].trim(), decodeXmlEntities(pair.groupValues[2].trim()))
+                }
+            }
+        }.filter { it.isNotEmpty() }.toList()
+
+        if (instances.isNotEmpty()) return instances
+
+        val flat = parseFlatParams(xml)
+        return if (flat.isEmpty()) emptyList() else listOf(flat)
+    }
+
+    /** First occurrence wins so duplicate keys across instances never overwrite. */
+    fun parseFlatParams(xml: String): Map<String, String> {
+        val merged = linkedMapOf<String, String>()
+        for (pair in paraPairRegex.findAll(xml)) {
+            val name = pair.groupValues[1].trim()
+            if (name !in merged) {
+                merged[name] = decodeXmlEntities(pair.groupValues[2].trim())
+            }
         }
-        return regex.find(xml)?.groupValues?.get(1)?.trim()
+        return merged
+    }
+
+    fun parseActionResult(body: String): ActionResult {
+        if (isSessionExpiredResponse(body, expectXmlParams = true)) {
+            return ActionResult.SessionExpired
+        }
+        val flat = parseFlatParams(body)
+        val errorId = flat["IF_ERRORID"]?.trim()
+        val errorStr = flat["IF_ERRORSTR"]?.trim().orEmpty()
+        return when {
+            errorId == "0" || errorStr.equals("SUCC", ignoreCase = true) -> ActionResult.Success
+            errorStr.contains("session", ignoreCase = true) ||
+                errorStr.contains("expired", ignoreCase = true) ||
+                errorStr.contains("timeout", ignoreCase = true) -> ActionResult.SessionExpired
+            errorId != null || errorStr.isNotEmpty() ->
+                ActionResult.Error(translateRouterError(errorStr.ifEmpty { "IF_ERRORID=$errorId" }))
+            else -> ActionResult.Error("لم يرجع الراوتر تأكيدًا صريحًا لنجاح العملية.")
+        }
+    }
+
+    /**
+     * A menuData/menuView response that is really the login page (or a
+     * pre-login JSON blob) means the session is gone. Legitimate empty
+     * sections carry IF_ERRORID/IF_ERRORSTR and are not expiry.
+     */
+    fun isSessionExpiredResponse(body: String, expectXmlParams: Boolean = true): Boolean {
+        if (body.isBlank()) return false
+        if (body.contains("Frm_Password")) return true
+        val trimmed = body.trimStart()
+        if (trimmed.startsWith("{") && body.contains("\"sess_token\"")) return true
+        if (!expectXmlParams) return false
+        val hasXmlParams = body.contains("<ParaName>") || body.contains("<paraName>", ignoreCase = true)
+        val hasErrorBlock = body.contains("IF_ERRORID") || body.contains("ajax_response_xml_root")
+        return !hasXmlParams && !hasErrorBlock
     }
 
     fun translateRouterError(raw: String): String {
@@ -95,428 +217,199 @@ object ZteH188aParser {
     }
 
     /**
-     * Strict positive login verification: unrecognized/empty/captive-portal pages
-     * MUST NOT default to Success.
+     * Firmware/model gate from hiddenData msgShow_beforeLogin fields.
+     * Missing or different values mean "unsupported" — never guessed.
      */
-    fun parseLoginResult(body: String, receivedNewSessionCookie: Boolean = false): LoginResult {
-        if (body.isBlank()) {
-            return LoginResult.Error("الراوتر لم يُرجع استجابة لتسجيل الدخول.")
-        }
-        val params = parseFlatParams(body)
-        val needRefresh = params["login_need_refresh"]?.trim() ?: extractXmlTag(body, "login_need_refresh")
-        val loginLock = params["login_lock"]?.trim()
-            ?: params["LockTime"]?.trim()
-            ?: extractXmlTag(body, "login_lock")
-            ?: extractXmlTag(body, "LockTime")
-        if (loginLock == "1" ||
-            (loginLock != null && (loginLock.toIntOrNull() ?: 0) > 0) ||
-            (needRefresh == "1" && body.contains("lock", ignoreCase = true))
-        ) {
-            return LoginResult.Locked
-        }
-
-        val loginErr = params["login_error"]?.trim() ?: extractXmlTag(body, "login_error")
-        val errLogin = params["ErrLogin"]?.trim() ?: extractXmlTag(body, "ErrLogin")
-        val errMsg = params["login_error_msg"]?.trim() ?: extractXmlTag(body, "login_error_msg")
-        if ((loginErr != null && loginErr != "0" && loginErr.isNotEmpty()) ||
-            (errLogin != null && errLogin != "0" && errLogin.isNotEmpty()) ||
-            (!errMsg.isNullOrEmpty() && errMsg != "0")
-        ) {
-            return LoginResult.InvalidCredentials
-        }
-
-        val ifErrorStr = params["IF_ERRORSTR"]?.trim() ?: extractXmlTag(body, "IF_ERRORSTR")
-        if (!ifErrorStr.isNullOrEmpty() && !ifErrorStr.equals("SUCC", ignoreCase = true)) {
-            return LoginResult.Error(translateRouterError(ifErrorStr))
-        }
-
-        val ifErrorId = params["IF_ERRORID"]?.trim() ?: extractXmlTag(body, "IF_ERRORID")
-        if (!ifErrorId.isNullOrEmpty() && ifErrorId != "0") {
-            return LoginResult.Error("رفض الراوتر تسجيل الدخول (رمز $ifErrorId).")
-        }
-
-        // Check non-XML error indicators before trusting any positive marker.
-        if (params.isEmpty() && loginErr == null && errLogin == null && ifErrorStr == null) {
-            if (body.contains("ErrLogin", ignoreCase = true) ||
-                body.contains("login_error", ignoreCase = true) ||
-                body.contains("Frm_Password", ignoreCase = true)
-            ) {
-                return LoginResult.InvalidCredentials
-            }
-            if (body.contains("lock", ignoreCase = true) &&
-                body.contains("login_need_refresh", ignoreCase = true)
-            ) {
-                return LoginResult.Locked
-            }
-        }
-
-        // Positive confirmation required: either a new session cookie or an explicit success marker.
-        val hasExplicitSuccessMarker =
-            ifErrorStr?.equals("SUCC", ignoreCase = true) == true ||
-                loginErr == "0" ||
-                errLogin == "0" ||
-                (needRefresh == "0" && (loginLock == null || loginLock == "0")) ||
-                body.contains(""""login_error"\s*:\s*0""".toRegex()) ||
-                body.contains(""""status"\s*:\s*"ok"""".toRegex(RegexOption.IGNORE_CASE))
-
-        return if (receivedNewSessionCookie || hasExplicitSuccessMarker) {
-            LoginResult.Success
-        } else {
-            LoginResult.Error("استجابة غير معروفة من الراوتر أثناء تسجيل الدخول — تعذر تأكيد نجاح الدخول (قد تكون صفحة captive portal أو firmware مختلف).")
-        }
+    fun isSupportedDevice(info: Map<String, String>): Boolean {
+        val software = info["SoftwareVer"].orEmpty()
+        val hardware = info["HardwareVer"].orEmpty()
+        return software.contains(TARGET_SOFTWARE_MARKER) &&
+            hardware.contains(TARGET_HARDWARE_MARKER)
     }
 
-    /**
-     * Detects session expiry broadly: explicit login markers, session/auth errors,
-     * or menu responses missing expected `<ParaName>` / `<Instance>` XML blocks.
-     */
-    fun isSessionExpiredResponse(body: String, expectXmlParams: Boolean = true): Boolean {
-        if (body.isBlank()) return false
-        if (body.contains("login_entry", ignoreCase = true) ||
-            body.contains("Frm_Logintoken", ignoreCase = true) ||
-            body.contains("Frm_Username", ignoreCase = true) ||
-            body.contains("Frm_Password", ignoreCase = true)
-        ) {
-            return true
-        }
-        val hasParams = body.contains("<ParaName>", ignoreCase = true) ||
-            body.contains("<Instance>", ignoreCase = true)
-        if (!hasParams && expectXmlParams &&
-            (body.contains("<html", ignoreCase = true) || body.contains("<form", ignoreCase = true))
-        ) {
-            return true
-        }
-        val errStr = extractXmlTag(body, "IF_ERRORSTR")
-        if (!errStr.isNullOrEmpty() &&
-            (errStr.contains("session", ignoreCase = true) ||
-                errStr.contains("timeout", ignoreCase = true) ||
-                errStr.contains("auth", ignoreCase = true) ||
-                errStr.contains("login", ignoreCase = true))
-        ) {
-            return true
-        }
-        return false
-    }
-
-    /**
-     * Strict positive action result: requires an explicit `IF_ERRORSTR == SUCC` or `IF_ERRORID == 0`.
-     * Unknown/unstructured responses return Error instead of assuming Success.
-     */
-    fun parseActionResult(body: String): ActionResult {
-        if (body.isBlank()) {
-            return ActionResult.Error("الراوتر لم يُرجع استجابة للتعديل.")
-        }
-        val params = parseFlatParams(body)
-        val errStr = params["IF_ERRORSTR"]?.trim() ?: extractXmlTag(body, "IF_ERRORSTR")
-        if (isSessionExpiredResponse(body, expectXmlParams = false) && errStr == null) {
-            return ActionResult.SessionExpired
-        }
-        if (!errStr.isNullOrEmpty() && !errStr.equals("SUCC", ignoreCase = true)) {
-            if (errStr.contains("session", ignoreCase = true) ||
-                errStr.contains("timeout", ignoreCase = true) ||
-                errStr.contains("auth", ignoreCase = true)
-            ) {
-                return ActionResult.SessionExpired
-            }
-            return ActionResult.Error(translateRouterError(errStr))
-        }
-        val errId = params["IF_ERRORID"]?.trim() ?: extractXmlTag(body, "IF_ERRORID")
-        if (!errId.isNullOrEmpty() && errId != "0") {
-            return ActionResult.Error("خطأ من الراوتر (رمز $errId)")
-        }
-
-        val explicitlyConfirmed = errStr?.equals("SUCC", ignoreCase = true) == true || errId == "0"
-        return if (explicitlyConfirmed) {
-            ActionResult.Success
-        } else {
-            ActionResult.Error("لم يؤكد الراوتر تنفيذ التعديل (استجابة غير معروفة).")
-        }
-    }
-
-    /**
-     * Parses ZTE XML `<Instance>` blocks into a list of key-value maps.
-     * Falls back to a single flat map if `<Instance>` tags are omitted.
-     */
-    fun parseXmlInstances(xml: String): List<Map<String, String>> {
-        val instances = instanceRegex.findAll(xml).map { instanceMatch ->
-            val block = instanceMatch.groupValues[1]
-            buildMap {
-                for (pair in paraPairRegex.findAll(block)) {
-                    put(pair.groupValues[1].trim(), decodeXmlEntities(pair.groupValues[2].trim()))
-                }
-            }
-        }.filter { it.isNotEmpty() }.toList()
-
-        if (instances.isNotEmpty()) return instances
-
-        val flat = buildMap {
-            for (pair in paraPairRegex.findAll(xml)) {
-                put(pair.groupValues[1].trim(), decodeXmlEntities(pair.groupValues[2].trim()))
-            }
-        }
-        return if (flat.isEmpty()) emptyList() else listOf(flat)
-    }
-
-    fun parseFlatParams(xml: String): Map<String, String> {
-        val merged = linkedMapOf<String, String>()
-        for (pair in paraPairRegex.findAll(xml)) {
-            merged[pair.groupValues[1].trim()] = decodeXmlEntities(pair.groupValues[2].trim())
-        }
-        return merged
-    }
-
-    /**
-     * Parses device info and WAN info XML documents separately so duplicate keys never overwrite each other.
-     */
-    fun parseStatus(devXml: String, wanXml: String, gatewayIp: String): RouterStatus {
-        val devParams = parseFlatParams(devXml)
-        val wanParams = parseFlatParams(wanXml)
-        val model = devParams["ModelName"]
-            ?: devParams["ProductClass"]
-            ?: "ZTE ZXHN H188A"
-        val firmware = devParams["SoftwareVer"]
-            ?: devParams["SoftwareVersion"]
-            ?: "H188A V2.1.1P9N3_VDF"
-        val uptimeSec = devParams["PowerOnTime"]?.toLongOrNull()
-            ?: devParams["UpTime"]?.toLongOrNull()
-            ?: wanParams["UpTime"]?.toLongOrNull()
-        val uptime = uptimeSec?.let(::formatUptime) ?: "--"
-        val serial = devParams["SerialNumber"]?.let(::maskSerial) ?: "--"
-        val rawWanIp = wanParams["ExternalIPAddress"]?.takeIf { it.isNotBlank() }
-            ?: devParams["ExternalIPAddress"]?.takeIf { it.isNotBlank() }
-            ?: "--"
-        val wanIpMasked = if (rawWanIp == "--") "--" else maskIp(rawWanIp)
-
+    fun parseStatus(info: Map<String, String>, gatewayIp: String, dslStatusRaw: String?): RouterStatus {
+        val firmware = info["SoftwareVer"]?.trim()?.takeIf { it.isNotEmpty() } ?: "--"
+        val uptimeSeconds = info["SysUpTime"]?.toLongOrNull()
+            ?: info["dwV4AddrUpTime"]?.toLongOrNull()
+        val uptime = uptimeSeconds?.let(::formatUptime) ?: "--"
+        val serial = info["SerialNumber"]?.trim()?.takeIf { it.isNotEmpty() }?.let(::maskSerial) ?: "--"
+        val rawWanIp = info["IPAddress"]?.trim()?.takeIf { it.isNotEmpty() } ?: "--"
+        // PR #1 port: an all-zero WAN address means "no address", not a real IP.
+        val wanIp = if (rawWanIp == "0.0.0.0") "--" else rawWanIp
+        val wanIpMasked = if (wanIp == "--") "--" else maskIp(wanIp)
+        val connectionState = dslStatusRaw?.trim()?.takeIf { it.isNotEmpty() }
+            ?: "غير متاح من الراوتر"
         return RouterStatus(
-            model = model,
+            model = "ZTE ZXHN H188A",
             firmware = firmware,
-            connectionState = "متصل ($gatewayIp)",
+            connectionState = connectionState,
             uptime = uptime,
             serialNumber = serial,
             wanIpMasked = wanIpMasked,
-            wanIp = rawWanIp,
-        )
-    }
-
-    /** Convenience overload for single-source XML payloads. */
-    fun parseStatus(xml: String, gatewayIp: String): RouterStatus =
-        parseStatus(devXml = xml, wanXml = xml, gatewayIp = gatewayIp)
-
-    fun parseDslInfo(xml: String): DslInfo {
-        val params = parseFlatParams(xml)
-        val status = params["Status"] ?: params["LinkStatus"] ?: "Unknown"
-        val downKbps = params["DownstreamCurrRate"]?.toDoubleOrNull()
-            ?: params["DownstreamRate"]?.toDoubleOrNull() ?: 0.0
-        val upKbps = params["UpstreamCurrRate"]?.toDoubleOrNull()
-            ?: params["UpstreamRate"]?.toDoubleOrNull() ?: 0.0
-        val maxDownKbps = params["DownstreamMaxRate"]?.toDoubleOrNull() ?: 0.0
-        val maxUpKbps = params["UpstreamMaxRate"]?.toDoubleOrNull() ?: 0.0
-
-        val snrDb = scaleTenthDb(params["DownstreamNoiseMargin"] ?: params["NoiseMargin"])
-        val attDb = scaleTenthDb(params["DownstreamAttenuation"] ?: params["Attenuation"])
-        val upSnrDb = scaleTenthDb(params["UpstreamNoiseMargin"])
-        val upAttDb = scaleTenthDb(params["UpstreamAttenuation"])
-        val crcErrors = params["DownstreamCRCErrors"]?.toIntOrNull()
-            ?: params["CRCErrors"]?.toIntOrNull()
-            ?: params["ATUCCRCErrors"]?.toIntOrNull()
-            ?: 0
-        val modulation = params["ModulationType"] ?: params["StandardUsed"] ?: "VDSL2"
-
-        return DslInfo(
-            lineStatus = status,
-            downstreamMbps = round1(downKbps / 1000.0),
-            upstreamMbps = round1(upKbps / 1000.0),
-            attenuationDb = round1(attDb),
-            noiseMarginDb = round1(snrDb),
-            maxDownstreamMbps = round1(maxDownKbps / 1000.0),
-            maxUpstreamMbps = round1(maxUpKbps / 1000.0),
-            modulation = modulation,
-            upstreamAttenuationDb = round1(upAttDb),
-            upstreamNoiseMarginDb = round1(upSnrDb),
-            crcErrors = crcErrors.coerceAtLeast(0),
+            wanIp = wanIp,
         )
     }
 
     /**
-     * Precisely identifies the primary 2.4GHz and 5GHz WLAN instances without guessing by index
-     * or risking selection of a guest network (e.g. WLAN2..WLAN4 / WLAN6..WLAN8).
+     * DSL line data from dsl_interface_status_lua.lua.
+     * Units (documented assumptions, owner-verified against the web UI in
+     * beta testing): *_current_rate / *_max_rate are kbit/s; noise margin,
+     * attenuation and power are integer tenths handled by scaleTenthDb.
+     * modulationRaw comes from wan_dsluser_config XdslMode (raw string).
      */
-    fun findWifiBandInstances(xml: String): Pair<Map<String, String>?, Map<String, String>?> {
-        val instances = parseXmlInstances(xml)
-        val primary = instances.firstOrNull { inst ->
-            val vn = inst["ViewName"].orEmpty().trim()
-            vn.endsWith(".WLAN1", ignoreCase = true) || vn.equals("WLAN1", ignoreCase = true)
-        } ?: instances.firstOrNull { inst ->
-            val vn = inst["ViewName"].orEmpty().trim()
-            val rf = inst["RFBand"].orEmpty().trim()
-            val looksGuest = Regex("""WLAN([2-4]|[6-9])""", RegexOption.IGNORE_CASE).containsMatchIn(vn)
-            !looksGuest && (rf == "2.4GHz" || rf == "2.4 GHz" || rf == "2.4")
-        }
-
-        val secondary = instances.firstOrNull { inst ->
-            inst !== primary && run {
-                val vn = inst["ViewName"].orEmpty().trim()
-                vn.endsWith(".WLAN5", ignoreCase = true) || vn.equals("WLAN5", ignoreCase = true)
-            }
-        } ?: instances.firstOrNull { inst ->
-            inst !== primary && run {
-                val vn = inst["ViewName"].orEmpty().trim()
-                val rf = inst["RFBand"].orEmpty().trim()
-                val looksGuest = Regex("""WLAN([2-4]|[6-9])""", RegexOption.IGNORE_CASE).containsMatchIn(vn)
-                !looksGuest && (rf == "5GHz" || rf == "5 GHz" || rf == "5.0GHz" || rf == "5")
-            }
-        }
-
-        return primary to secondary
-    }
-
-    fun parseWifiSettings(xml: String): WifiSettings {
-        val (primaryOrNull, secondary) = findWifiBandInstances(xml)
-        val primary = primaryOrNull ?: emptyMap()
-
-        val ssid = primary["ESSID"] ?: primary["SSID"] ?: "Vodafone-WiFi"
-        val enabled = (primary["Enable"] ?: "1") == "1"
-        val maxUsers = primary["MaxUserNum"]?.toIntOrNull()
-            ?: primary["MaxAssociations"]?.toIntOrNull() ?: 32
-        val rawChannel = primary["Channel"]?.trim()
-        val channel = if (rawChannel.isNullOrEmpty() || rawChannel == "0") "Auto" else rawChannel
-        val txPower = primary["TxPower"]?.toIntOrNull()
-            ?: primary["TransmitPower"]?.toIntOrNull() ?: 100
-        val hidden = (primary["ESSIDHideEnable"] ?: primary["Hidden"] ?: "0") == "1"
-        val speedLimit = primary["RateLimit"]?.toIntOrNull()?.takeIf { it > 0 }
-        val ssid5g = secondary?.get("ESSID") ?: secondary?.get("SSID")
-        val enabled5g = secondary?.get("Enable") == "1"
-        val rawChannel5g = secondary?.get("Channel")?.trim()
-        val channel5g = if (rawChannel5g.isNullOrEmpty() || rawChannel5g == "0") "Auto" else rawChannel5g
-        val hidden5g = (secondary?.get("ESSIDHideEnable") ?: secondary?.get("Hidden") ?: "0") == "1"
-        val band = if (secondary != null) "2.4 GHz + 5 GHz" else "2.4 GHz"
-
-        return WifiSettings(
-            ssid = ssid,
-            band = band,
-            maxDevices = maxUsers,
-            signalPercent = txPower.coerceIn(0, 100),
-            speedLimitMbps = speedLimit,
-            enabled = enabled,
-            channel = channel,
-            hidden = hidden,
-            ssid5g = ssid5g,
-            enabled5g = enabled5g,
-            channel5g = channel5g,
-            hidden5g = hidden5g,
-            viewName24g = primary["ViewName"],
-            viewName5g = secondary?.get("ViewName"),
+    fun parseDslInfo(xml: String, modulationRaw: String? = null): DslInfo {
+        val params = parseFlatParams(xml)
+        fun kbps(name: String): Double = params[name]?.toDoubleOrNull() ?: 0.0
+        val modulation = modulationRaw?.trim()?.takeIf { it.isNotEmpty() } ?: "--"
+        return DslInfo(
+            lineStatus = params["Status"]?.trim()?.takeIf { it.isNotEmpty() } ?: "--",
+            downstreamMbps = round1(kbps("Downstream_current_rate") / 1000.0),
+            upstreamMbps = round1(kbps("Upstream_current_rate") / 1000.0),
+            attenuationDb = round1(scaleTenthDb(params["Downstream_attenuation"])),
+            noiseMarginDb = round1(scaleTenthDb(params["Downstream_noise_margin"])),
+            maxDownstreamMbps = round1(kbps("Downstream_max_rate") / 1000.0),
+            maxUpstreamMbps = round1(kbps("Upstream_max_rate") / 1000.0),
+            modulation = modulation,
+            upstreamAttenuationDb = round1(scaleTenthDb(params["Upstream_attenuation"])),
+            upstreamNoiseMarginDb = round1(scaleTenthDb(params["Upstream_noise_margin"])),
+            crcErrors = (params["DownCrc_errors"]?.toIntOrNull() ?: 0).coerceAtLeast(0),
         )
     }
 
-    fun parseBlockedMacs(xml: String): Set<String> {
-        return parseXmlInstances(xml).mapNotNull { inst ->
-            val enabled = inst["Enable"]
-            if (enabled == "0") return@mapNotNull null
-            (inst["MACAddress"] ?: inst["MacAddr"])?.trim()?.let { raw ->
-                if (raw.isEmpty()) null else NetworkValidators.normalizeMac(raw)
-            }
-        }.toSet()
-    }
+    fun parseXdslMode(wanConfigXml: String): String? =
+        parseFlatParams(wanConfigXml)["XdslMode"]?.trim()?.takeIf { it.isNotEmpty() }
 
-    fun findMacFilterViewName(xml: String, macAddress: String): String? =
-        findAllMacFilterViewNames(xml, macAddress).firstOrNull()
+    /**
+     * Wi-Fi read state from wlan_status_lua.lua (APN instances) plus
+     * wlan_basiconoff_lua.lua (radio on/off per band). The primary network
+     * of each band is its first APN instance; guest BSSIDs are ignored.
+     * Band comes from the router-reported Band field ("2.4GHz" / "5GHz").
+     * Router-absent 5 GHz simply yields nulls — never invented values.
+     */
+    fun parseWifiSettings(statusXml: String, basicOnOffXml: String): WifiSettings {
+        val apns = parseXmlInstances(statusXml)
+            .filter { it["_InstID"]?.contains("APN", ignoreCase = true) == true }
+        fun is5g(inst: Map<String, String>): Boolean =
+            inst["Band"]?.contains("5", ignoreCase = true) == true
 
-    fun findAllMacFilterViewNames(xml: String, macAddress: String): List<String> {
-        val target = NetworkValidators.normalizeMac(macAddress)
-        return parseXmlInstances(xml).mapNotNull { inst ->
-            val mac = (inst["MACAddress"] ?: inst["MacAddr"])?.trim() ?: return@mapNotNull null
-            if (NetworkValidators.normalizeMac(mac) == target) {
-                inst["ViewName"] ?: inst["_InstID"]
-            } else {
-                null
+        val primary24 = apns.firstOrNull { !is5g(it) }
+        val primary5 = apns.firstOrNull { is5g(it) }
+
+        val radios = parseXmlInstances(basicOnOffXml)
+            .filter { it["RadioStatus"] != null }
+        fun radioOn(band5g: Boolean): Boolean? {
+            val inst = radios.firstOrNull { (it["Band"]?.contains("5", ignoreCase = true) == true) == band5g }
+                ?: return null
+            return inst["RadioStatus"]?.trim() == "1"
+        }
+
+        fun enabledOf(primary: Map<String, String>?, band5g: Boolean): Boolean =
+            radioOn(band5g) ?: (primary?.get("Enable")?.trim() == "1")
+
+        fun channelOf(primary: Map<String, String>?): String =
+            primary?.get("ChannelInUsed")?.trim()?.takeIf { it.isNotEmpty() } ?: "--"
+
+        fun securityOf(primary: Map<String, String>?): String? {
+            val auth = primary?.get("WPAAuthMode")?.trim()?.takeIf { it.isNotEmpty() }
+            val enc = primary?.get("WPAEncryptType")?.trim()?.takeIf { it.isNotEmpty() }
+            return when {
+                auth != null && enc != null -> "$auth / $enc"
+                auth != null -> auth
+                else -> enc
             }
         }
+
+        val bands = mutableListOf<String>()
+        if (primary24 != null) bands += "2.4 GHz"
+        if (primary5 != null) bands += "5 GHz"
+
+        return WifiSettings(
+            ssid = primary24?.get("ESSID")?.trim()?.takeIf { it.isNotEmpty() } ?: "--",
+            band = bands.joinToString(" + ").ifEmpty { "--" },
+            enabled = enabledOf(primary24, band5g = false),
+            channel = channelOf(primary24),
+            security = securityOf(primary24),
+            ssid5g = primary5?.get("ESSID")?.trim()?.takeIf { it.isNotEmpty() },
+            enabled5g = if (primary5 != null) enabledOf(primary5, band5g = true) else false,
+            channel5g = if (primary5 != null) channelOf(primary5) else null,
+            security5g = securityOf(primary5),
+            viewName24g = primary24?.get("WLANViewName")?.trim()?.takeIf { it.isNotEmpty() },
+            viewName5g = primary5?.get("WLANViewName")?.trim()?.takeIf { it.isNotEmpty() },
+        )
     }
 
-    fun parseConnectedDevices(
-        xml: String,
-        blockedMacs: Set<String> = emptySet(),
-    ): List<ConnectedDevice> {
-        val normalizedBlocked = blockedMacs.map { NetworkValidators.normalizeMac(it) }.toSet()
-        val seenMacs = mutableSetOf<String>()
-
-        val devices = parseXmlInstances(xml).mapNotNull { inst ->
-            val rawMac = (inst["MACAddress"] ?: inst["MacAddr"])?.trim() ?: return@mapNotNull null
-            if (rawMac.isEmpty()) return@mapNotNull null
-            val macUpper = NetworkValidators.normalizeMac(rawMac)
-            val isBlocked = normalizedBlocked.contains(macUpper) || inst["Blocked"] == "1"
-            val isOnline = inst["Active"] != "0"
-            if (!isOnline && !isBlocked) return@mapNotNull null
-            if (!seenMacs.add(macUpper)) return@mapNotNull null
-
-            val ip = inst["IPAddress"] ?: inst["IpAddr"] ?: "--"
-            val maskedIp = if (ip == "--") "--" else maskIp(ip)
-            val name = inst["HostName"]?.takeIf { it.isNotBlank() && it != "*" }
-                ?: "Device (${macUpper.takeLast(5)})"
-            val type = inst["InterfaceType"] ?: inst["LinkType"] ?: "Wi-Fi"
-            ConnectedDevice(
-                name = name,
-                macMasked = maskMac(macUpper),
-                ipMasked = maskedIp,
-                connectionType = type,
-                macAddress = macUpper,
+    /**
+     * Connected devices from dhcp4s_dhcphostinfo_m.lua DHCP lease table.
+     * Presence in the lease table is treated as connected (documented
+     * assumption). Blocked state is NOT derivable from the capture, so
+     * isBlocked stays false in the beta.
+     */
+    fun parseDevices(hostinfoXml: String): List<ConnectedDevice> {
+        val seen = mutableSetOf<String>()
+        val out = mutableListOf<ConnectedDevice>()
+        for (inst in parseXmlInstances(hostinfoXml)) {
+            val macRaw = inst["OBJ_DHCPHOSTINFO_ID.MACAddr"]?.trim().orEmpty()
+            if (macRaw.isEmpty() || !NetworkValidators.isValidMac(macRaw)) continue
+            val mac = NetworkValidators.normalizeMac(macRaw)
+            if (!seen.add(mac)) continue
+            val ip = inst["OBJ_DHCPHOSTINFO_ID.IPAddr"]?.trim().orEmpty()
+            out += ConnectedDevice(
+                name = inst["OBJ_DHCPHOSTINFO_ID.HostName"]?.trim()?.takeIf { it.isNotEmpty() } ?: "جهاز",
+                macMasked = maskMac(mac),
+                ipMasked = if (ip.isEmpty()) "--" else maskIp(ip),
+                connectionType = inst["OBJ_DHCPHOSTINFO_ID.PhyPortName"]?.trim()?.takeIf { it.isNotEmpty() } ?: "--",
+                macAddress = mac,
                 ipAddress = ip,
-                isBlocked = isBlocked,
-                isOnline = isOnline,
+                isBlocked = false,
+                isOnline = true,
             )
-        }.toMutableList()
-
-        // Ensure blocked MACs from MAC filter remain visible so user can unblock them
-        for (macUpper in normalizedBlocked) {
-            if (seenMacs.add(macUpper)) {
-                devices.add(
-                    ConnectedDevice(
-                        name = "جهاز محظور (${macUpper.takeLast(5)})",
-                        macMasked = maskMac(macUpper),
-                        ipMasked = "--",
-                        connectionType = "MAC Filter",
-                        macAddress = macUpper,
-                        ipAddress = "--",
-                        isBlocked = true,
-                        isOnline = false,
-                    ),
-                )
-            }
         }
-
-        return devices
+        return out
     }
 
-    fun parseDns(xml: String): Pair<String, String> {
-        val params = parseFlatParams(xml)
-        val p = params["DNSServer1"] ?: params["PrimaryDNS"] ?: "—"
-        val s = params["DNSServer2"] ?: params["SecondaryDNS"] ?: "—"
-        return p to s
+    data class DnsInfo(
+        val primary: String,
+        val secondary: String,
+        val source: String?,
+        val serverEnabled: Boolean?,
+        val instId: String?,
+    )
+
+    fun parseDnsInfo(dhcpBasicCfgXml: String): DnsInfo {
+        val flat = parseFlatParams(dhcpBasicCfgXml)
+        return DnsInfo(
+            primary = flat["DNSServer1"]?.trim()?.takeIf { it.isNotEmpty() } ?: "--",
+            secondary = flat["DNSServer2"]?.trim()?.takeIf { it.isNotEmpty() } ?: "--",
+            source = flat["DnsServerSource"]?.trim()?.takeIf { it.isNotEmpty() },
+            serverEnabled = flat["ServerEnable"]?.trim()?.let { it == "1" },
+            instId = flat["_InstID"]?.trim()?.takeIf { it.isNotEmpty() },
+        )
     }
 
-    fun parseDnsViewName(xml: String): String? {
-        return parseXmlInstances(xml).firstOrNull()?.get("ViewName")
-    }
+    /** MAC-filter policy slots from wlan_macfilteraclpolicy_lua.lua read. */
+    fun parseMacFilterSlots(xml: String): List<Map<String, String>> =
+        parseXmlInstances(xml).filter { it.containsKey("ACLPolicy") || it.containsKey("_InstID") }
 
-    fun parseWanViewName(xml: String): String? {
-        val instances = parseXmlInstances(xml)
-        return (instances.firstOrNull { !it["ExternalIPAddress"].isNullOrBlank() }
-            ?: instances.firstOrNull())?.get("ViewName")
-    }
-
-    fun parseUsageRxTxMb(xml: String): Pair<Int, Int> {
-        val params = parseFlatParams(xml)
-        val rx = params["BytesReceived"]?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
-        val tx = params["BytesSent"]?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
-        val rxMb = (rx / (1024L * 1024L)).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
-        val txMb = (tx / (1024L * 1024L)).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
-        return rxMb to txMb
-    }
-
-    fun parseUsageTodayMb(xml: String): Int {
-        val (rxMb, txMb) = parseUsageRxTxMb(xml)
-        return (rxMb.toLong() + txMb.toLong()).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
+    /**
+     * Prepared MAC-filter policy POST body in the exact captured shape:
+     * IF_ACTION, _InstNum, _InstID_n/ACLPolicy_n pairs, _InstID,
+     * Btn_cancel_MACFilterACLPolicy, Btn_apply_MACFilterACLPolicy
+     * (_sessionTOKEN is appended by the session layer, as in the capture).
+     * Slot-to-MAC mapping inside Alias is NOT proven by the capture, so
+     * the beta never sends this; it exists for fake-server logic tests.
+     */
+    fun buildMacFilterPolicyBody(slots: List<Map<String, String>>, modeValue: String): LinkedHashMap<String, String> {
+        val body = linkedMapOf<String, String>()
+        body["IF_ACTION"] = "Apply"
+        body["_InstNum"] = slots.size.toString()
+        slots.forEachIndexed { index, slot ->
+            body["_InstID_$index"] = slot["_InstID"].orEmpty()
+            body["ACLPolicy_$index"] = modeValue
+        }
+        body["_InstID"] = ""
+        body["Btn_cancel_MACFilterACLPolicy"] = ""
+        body["Btn_apply_MACFilterACLPolicy"] = ""
+        return body
     }
 
     fun formatUptime(totalSeconds: Long): String {
@@ -540,13 +433,16 @@ object ZteH188aParser {
         }
     }
 
+    /** PR #1 port: only mask syntactically valid IPv4 addresses. */
     fun maskIp(ip: String): String {
+        if (!NetworkValidators.isValidIpv4(ip)) return ip
         val parts = ip.split(".")
-        return if (parts.size == 4) {
-            "${parts[0]}.•••.•••.${parts[3]}"
-        } else {
-            ip
-        }
+        return "${parts[0]}.•••.•••.${parts[3]}"
+    }
+
+    private fun maskSerial(serial: String): String {
+        if (serial.length <= 6) return "••••••"
+        return "${serial.take(3)}••••••${serial.takeLast(3)}"
     }
 
     private fun scaleTenthDb(raw: String?): Double {
@@ -558,22 +454,19 @@ object ZteH188aParser {
         return if (!trimmed.contains('.') && value >= 25.0) value / 10.0 else value
     }
 
-    private fun maskSerial(serial: String): String {
-        if (serial.length <= 6) return "••••••"
-        return "${serial.take(3)}••••••${serial.takeLast(3)}"
-    }
-
     private fun round1(value: Double): Double =
         kotlin.math.round(value * 10.0) / 10.0
 
     /**
-     * Escapes special characters per the Wi-Fi QR code specification (`WIFI:T:WPA;S:...;P:...;;`).
+     * Escapes special characters per the Wi-Fi QR code specification
+     * (`WIFI:T:WPA;S:...;P:...;;`).
      */
     fun escapeWifiQrField(value: String): String =
         wifiQrSpecialRegex.replace(value) { "\\${it.groupValues[1]}" }
 
     /**
-     * Single-pass XML entity decoder preventing double-unescaping (e.g. `&amp;lt;` stays `&lt;`).
+     * Single-pass XML entity decoder preventing double-unescaping
+     * (e.g. `&amp;lt;` stays `&lt;`).
      */
     private fun decodeXmlEntities(value: String): String {
         if (!value.contains('&')) return value
