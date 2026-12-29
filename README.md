@@ -1,134 +1,121 @@
-# LinePulse — ZTE ZXHN H188A (فودافون مصر)
+# LinePulse
 
-تطبيق Android محلي لإدارة **Vodafone ZTE ZXHN H188A** فقط، على الفيرموير
-`H188A V2.1.1P9N3_VDF` مع `HardwareVer` يحتوي `V2.1.1`.
+<p align="center">
+  <strong>تطبيق Android محلي وآمن لإدارة ومراقبة راوتر Vodafone Egypt ZTE ZXHN H188A</strong>
+  <br />
+  <sub>Local-LAN, read-only Android monitor &amp; diagnostics client for Vodafone Egypt ZTE ZXHN H188A</sub>
+</p>
 
-> **حالة هذا الإصدار (`0.8.0-beta1` / versionCode 10): قراءة فقط.**
-> البيتا تقرأ حالة الراوتر الحقيقية عبر جلسة HTTPS، ولا تعدّل أي إعداد.
-> أزرار الكتابة/التعديل/الحظر/إعادة التشغيل وحقول تعديل الواي فاي وDNS معطّلة
-> بصريًا وبرمجيًا في البيتا مع رسائل عربية صريحة، ولا توجد بيانات تجريبية.
-> المصفوفة الكاملة للأدلة والافتراضات في
-> [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) وهي المرجع الملزم للواجهة.
+<p align="center">
+  <a href="https://github.com/0i-aui/LinePulse/actions/workflows/ci.yml"><img src="https://github.com/0i-aui/LinePulse/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <a href="https://github.com/0i-aui/LinePulse/releases"><img src="https://img.shields.io/badge/version-0.8.0--beta2-blue" alt="Version 0.8.0-beta2" /></a>
+  <img src="https://img.shields.io/badge/Android-8.0%2B%20(API%2026%E2%80%9335)-3DDC84?logo=android&logoColor=white" alt="Android 8.0+" />
+  <img src="https://img.shields.io/badge/Protocol-HTTPS%20%2B%20TOFU%20Pinning-0F766E" alt="HTTPS + TOFU" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-lightgrey" alt="MIT License" /></a>
+</p>
 
-## ما يعمل في البيتا
+---
 
-- بوابة توافق **قبل تسجيل الدخول**: يُقرأ `hiddenData/msgShow_beforeLogin`
-  أولًا؛ فإن غاب `SoftwareVer`/`HardwareVer` أو اختلفا عن المستهدف يظهر
-  «غير مدعوم» ولا يُرسل هاش كلمة السر إلى الراوتر ولا يحدث أي اتصال كتابة.
-- تسجيل دخول HTTPS على تسلسل الراوتر المقبوط (`login_entry` ثم
-  `login_token` ثم بوست الدخول)، مع محاولة واحدة فقط: كلمة سر خاطئة أو قفل
-  مؤقت لا يُعاد إرسالهما أبدًا. تدوير الشاشة لا يُنهي الجلسة الحالية.
-- قراءة حالة الجهاز والاتصال (دون افتراض اسم موديل غائب، مع تمويه WAN IP
-  والسيريال وSSID عند تفعيل وضع الخصوصية)، وحالة DSL بالقيم الخام (مع
-  عرض `--` عند الغياب وتنبيه عند القيم الملتبسة في `1..24`)، وإعدادات الواي فاي
-  2.4/5GHz كما يقرأها الراوتر (دون تخمين النطاق المجهول)، وقائمة أجهزة
-  DHCP (مع تنبيه صريح بأن جدول DHCP لا يضمن الاتصال اللحظي)، وقيم DNS
-  الحالية للـLAN (`Primary`/`Secondary DNS`).
-- طلبات متسلسلة عبر جلسة واحدة، وفتح `menuView` وفحص انتهاء الجلسة فيه قبل
-  كل قراءة `menuData`، وإعادة دخول واحدة فقط عند انتهاء جلسة صريح ثم إعادة
-  قراءة واحدة، وفحص الاستجابة (Ping) للراوتر عبر HTTPS منفذ `443`.
+> [!IMPORTANT]
+> **حالة الإصدار الحالي (`v0.8.0-beta2` / `versionCode 11`): وضع القراءة فقط (Read-Only Beta).**
+>
+> يتصل التطبيق بالراوتر محليًا عبر **HTTPS** فقط، ولا يُعدّل أي إعدادات على الراوتر في هذه النسخة. جميع أزرار الكتابة (تعديل الواي فاي، DNS، حظر الأجهزة، إعادة التشغيل) معطّلة بصريًا وبرمجيًا حتى يتم إثبات طلبات الحفظ الحقيقية وتأكيدها.
+> راجع [مصفوفة التوافق والأدلة (`docs/COMPATIBILITY.md`)](docs/COMPATIBILITY.md) للتفاصيل الكاملة.
 
-## ما هو معطّل عمدًا في البيتا
+---
 
-- **تعديل الواي فاي** (SSID/كلمة سر/تفعيل): الحقول وزر الحفظ معطّلة لأن
-  بوست الحفظ غير مقبوط (`UNPROVEN`). مستقبلًا أي كتابة لكلمة سر الواي فاي
-  ستُبلَّغ «أُرسلت ولم يتم التحقق» لأن الراوتر لا يعيد كلمة السر.
-- **كتابة DNS وNextDNS**: الحقول وزر التطبيق معطّلة في البيتا لأن بوست
-  الحفظ لم يُثبت بعد (`UNPROVEN`). المنطق المحضّر (للاختبار على فيك سيرفر
-  فقط) يحفظ القيم السابقة، ويتحقق من إعادة القراءة (بما في ذلك إفراغ
-  `DNSServer2`)، ويحاول الاستعادة التلقائية عند الفشل، دون أي مفتاح API.
-  **تنبيه:** `IPv6 DNS` أو `Android Private DNS (DoT)` أو `VPN` قد تتجاوز
-  DNS الخاص بالراوتر.
-- **حظر الأجهزة (MAC filter)**: أزرار الحظر معطّلة لأن ربط خانات السياسة
-  بعناوين MAC غير مثبت بما يكفي للأمان (`UNPROVEN`)، ولا يُحظر هاتف
-  المستخدم الحالي أبدًا بالتخمين.
-- **إعادة تشغيل الراوتر من التطبيق**: الأزرار معطّلة لأن طلبها غير مثبت في
-  الالتقاط (`UNPROVEN`)، ولا يعاد إرسالها أبدًا.
+## نظرة عامة | Overview
 
-## الأمان والخصوصية
+**LinePulse** هو تطبيق Kotlin / Jetpack Compose مخصّص لراوتر **Vodafone Egypt ZTE ZXHN H188A** على الفيرموير **`H188A V2.1.1P9N3_VDF`** (مع `HardwareVer` يحتوي `V2.1.1`). يعمل التطبيق بالكامل داخل شبكتك المحلية (`LAN`) دون أي خوادم وسيطة أو تتبع أو بيانات تجريبية وهمية.
 
-- HTTPS فقط: `cleartextTrafficPermitted=false` في كل التطبيق، بلا أي مسار
-  HTTP، ومع `android:allowBackup="false"` وقواعد `data_extraction_rules.xml`
-  التي تمنع النسخ الاحتياطي والنقل بين الأجهزة على Android 12+.
-- الاتصال محكوم بتثبيت شهادة عند أول استعمال (TOFU) **مقترن بعنوان البوابة
-  `gatewayIp`**، بلا trust-all، وبلا إعادة توجيه خارج الراوتر. اختبار
-  الاتصال بمسودة لا يكتب فوق تثبيت الشهادة المحفوظ.
-- المفتاح العام RSA يُجلب وقت التشغيل من صفحة الراوتر نفسها ويُصفَّر عند
-  تسجيل الخروج؛ لا يوجد أي مفتاح مقبوط في الكود.
-- كلمة سر الراوتر مشفّرة عبر Android Keystore (`AES-256-GCM`) وتُقرأ كسولًا
-  داخل عملية الدخول على خيط IO، ولا تُسجَّل في أي سجل.
-- `postSection` يعطّل `resendOnExpired` افتراضيًا لمنع إعادة إرسال الكتابات
-  عند ردود غير متوقعة.
-- لا تُضع بيانات دخول حقيقية في الكود أو الاختبارات أو Git، ولا ترفع أي
-  ملف HAR من الراوتر إلى هذا الريبو أبدًا. التوقيع للنشر يأتي من أسرار
-  GitHub Actions فقط عبر env؛ لا يوجد أي release keystore في الريبو.
+### ما يقدّمه التطبيق حاليًا (`0.8.0-beta2`)
 
-## غير مدعوم عمدًا
+| القسم | المزايا المتاحة |
+|---|---|
+| **بوابة التوافق المسبقة** | فحص `SoftwareVer` و`HardwareVer` قبل إرسال أي كلمة مرور؛ يُرفض أي جهاز مختلف فورًا بحالة «غير مدعوم». |
+| **حالة الجهاز وWAN** | عرض الفيرموير، وقت التشغيل، السيريال المموّه، وعنوان WAN IP (مع وضع الخصوصية لإخفاء البيانات الحساسة). |
+| **تشخيص خط DSL** | سرعة التنزيل والرفع الحالية والقصوى، نوع التضمين (`XdslMode`)، التوهين، هامش التشويش (SNR)، وأخطاء CRC بالقيم الخام الدقيقة. |
+| **الواي فاي (2.4 & 5 GHz)** | قراءة اسم الشبكة (`SSID`)، القناة المستخدمة، حالة الراديو، ونوع التشفير لكل نطاق دون تخمين. |
+| **الأجهزة المتصلة وDNS** | قائمة أجهزة DHCP مع البحث والتصفية والتسمية المحلية، عرض DNS الحالي للـLAN، وفحص Ping عبر HTTPS (`443`). |
+| **الأمان وتجربة الاستخدام** | تشفير `AES-256-GCM` عبر Android Keystore، قفل الإجراءات الحساسة بالبصمة/PIN، `FLAG_SECURE`، وسمة داكنة/فاتحة/AMOLED. |
 
-- أي راوتر أو فيرموير غير المستهدف أعلاه.
-- التعديلات في البيتا (قراءة فقط).
-- إعادة اتصال WAN، قوة البث/القناة اليدوية، تحديد سرعة الواي فاي، إخفاء
-  SSID، حد أقصى للأجهزة، تقدير استهلاك اليوم، ووضع Demo/المعاينة: حُذفت
-  لأنها كانت بلا دليل من الالتقاط.
-- الفلاش أو فتح القفل أو الحسابات المخفية أو TR-069 أو أي استغلال: خارج
-  نطاق التطبيق تمامًا.
+---
 
-## البناء والاختبار
+## معمارية الأمان والخصوصية | Security & Privacy
 
-المتطلبات: JDK 17 وAndroid SDK Platform 35.
+| الآلية | التنفيذ الفعلي في الكود |
+|---|---|
+| **HTTPS إجباري فقط** | `cleartextTrafficPermitted="false"` في [network_security_config.xml](app/src/main/res/xml/network_security_config.xml) مع التحقق من `https://` في `ZteRouterSession`. |
+| **تثبيت الشهادة (TOFU)** | تثبيت بصمة SHA-256 لأول شهادة يراها التطبيق مقترنة بعنوان البوابة `gatewayIp`، مع تثبيت مؤقت في الذاكرة أثناء اختبار الاتصال المبدئي (`testConnectionDraft`). |
+| **منع التسريب والنسخ الاحتياطي** | `android:allowBackup="false"` واستبعاد كامل في [data_extraction_rules.xml](app/src/main/res/xml/data_extraction_rules.xml) و[full_backup_content.xml](app/src/main/res/xml/full_backup_content.xml). |
+| **تخزين كلمة السر** | تشفير `AES-256-GCM` بمفتاح داخل `AndroidKeyStore`، قراءة كسولة عند الدخول فقط، وتصفير مصفوفة البايتات بعد التشفير. |
+| **قفل الإجراءات الحساسة** | التحقق بالبصمة أو قفل الجهاز عند تفعيله قبل: حفظ إعدادات الاتصال، اختبار الاتصال بكلمة السر المحفوظة، مسح كلمة السر، أو إعادة تعيين تثبيت الشهادة. |
+| **جلسة محمية** | تسلسل الطلبات عبر `Mutex` واحد، فحص `menuView` قبل `menuData`، محاولة دخول واحدة عند الخطأ، تعقيم الكوكيز، وإغلاق الجلسة عند الخروج للخلفية. |
+| **عدم وجود أسرار في الريبو** | لا توجد كلمات مرور أو مفاتيح أو ملفات HAR أو Keystore في الكود أو Git؛ التوقيع يتم حصريًا عبر أسرار GitHub Actions. |
+
+---
+
+## الميزات المعطّلة أو خارج النطاق
+
+- **معطّل عمدًا في البيتا (قراءة فقط):** تعديل الواي فاي، كتابة DNS / NextDNS، حظر الأجهزة (MAC Filter)، وإعادة تشغيل الراوتر — جميعها معطّلة برمجيًا وبصريًا لأن طلبات الحفظ الحقيقية غير مثبتة بعد (`UNPROVEN`).
+- **خارج نطاق التطبيق تمامًا:** أي راوتر أو فيرموير آخر، إعادة اتصال WAN، قوة البث/القناة اليدوية، إخفاء SSID، تحديد السرعة، فلاش الفيرموير، أو الحسابات المخفية/TR-069.
+
+---
+
+## التثبيت والبناء | Build & Test
+
+**المتطلبات:** JDK 17+ وAndroid SDK Platform 35.
 
 ```bash
+git clone https://github.com/0i-aui/LinePulse.git
+cd LinePulse
 chmod +x gradlew
+
+# تشغيل اختبارات الوحدة
 ./gradlew :app:testDebugUnitTest
+
+# فحص Lint وبناء نسخة Debug
 ./gradlew lintDebug assembleDebug
 ```
 
-النشر الموقّع يتم عبر `.github/workflows/release.yml` عند توفر الأسرار
-الأربعة (`KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`,
-`KEY_PASSWORD`)، مع التحقق عبر `apksigner verify` ومطابقة
-`versionName`/`versionCode` لاسم الـtag، وحذف ملف `release.keystore` المؤقت
-بعد البناء.
+### النشر والتوقيع | Release Signing
 
-## بنية المشروع
+يتم بناء وإصدار النسخ الموقّعة تلقائيًا عبر [`.github/workflows/release.yml`](.github/workflows/release.yml) عند دفع tag يبدأ بـ `v` (مثل `v0.8.0-beta2`) مع توفر أسرار المستودع الأربعة:
+`KEYSTORE_BASE64`، `KEYSTORE_PASSWORD`، `KEY_ALIAS`، و`KEY_PASSWORD`.
+يتحقق الـworkflow من مطابقة `versionName` في [`app/build.gradle.kts`](app/build.gradle.kts) لاسم الـtag، ويفحص التوقيع عبر `apksigner verify` قبل النشر.
+
+---
+
+## بنية المشروع | Project Structure
 
 ```text
 app/src/main/java/com/ahmedsameh/routerh188a/
-├── MainActivity.kt
+├── MainActivity.kt                  # نقطة الدخول + BiometricPrompt / FLAG_SECURE
 ├── data/
-│   ├── RouterModels.kt
-│   ├── RouterClient.kt
-│   ├── ZteH188aClient.kt
-│   ├── ZteRouterSession.kt
-│   ├── ZteH188aParser.kt
-│   ├── NetworkDiagnostics.kt
-│   └── SecureCredentialsStore.kt
+│   ├── RouterModels.kt              # نماذج البيانات وقواعد التحقق (RFC 1918 / MAC / SSID)
+│   ├── RouterClient.kt              # واجهة التجريد بين الواجهة والراوتر
+│   ├── ZteH188aClient.kt            # عميل H188A (بوابة الفيرموير + القراءة المتسلسلة)
+│   ├── ZteRouterSession.kt          # جلسة HTTPS + TOFU Pinning + RSA Check + تعقيم الكوكيز
+│   ├── ZteH188aParser.kt            # محلل XML/JSON وقيم DSL/Wi-Fi/DHCP الخام
+│   ├── NetworkDiagnostics.kt        # مراقبة الشبكة المحلية وفحص Ping عبر HTTPS
+│   └── SecureCredentialsStore.kt    # تخزين الإعدادات وتشفير كلمة السر بـ Android Keystore
 └── ui/
-    ├── DashboardScreen.kt
-    ├── OnboardingScreen.kt
-    ├── RouterDialogs.kt
-    ├── RouterViewModel.kt
-    ├── Theme.kt
+    ├── DashboardScreen.kt           # الهيكل الرئيسي والتنقل وبوابة المصادقة الحساسة
+    ├── OnboardingScreen.kt          # شاشة الترحيب الأولى
+    ├── RouterDialogs.kt             # نوافذ التأكيد والتسمية
+    ├── RouterViewModel.kt           # إدارة الحالة والتحديث التلقائي وإغلاق الجلسة
+    ├── Theme.kt                     # Material 3 (فاتح / داكن / AMOLED)
     ├── components/
-    │   └── RouterComponents.kt
+    │   └── RouterComponents.kt      # مكونات UI قابلة لإعادة الاستخدام + نسخ حساس
     └── tabs/
-        ├── OverviewTab.kt
-        ├── WifiTab.kt
-        ├── DevicesDnsTab.kt
-        └── SettingsTab.kt
+        ├── OverviewTab.kt           # النظرة العامة وخط DSL
+        ├── WifiTab.kt               # حالة شبكات 2.4 / 5 GHz وQR
+        ├── DevicesDnsTab.kt         # أجهزة DHCP وDNS وفحص Ping
+        └── SettingsTab.kt           # إعدادات الاتصال والأمان والمظهر
 ```
 
-## English summary
+---
 
-LinePulse is a local-LAN Android client for the Vodafone Egypt
-ZTE ZXHN H188A on firmware `H188A V2.1.1P9N3_VDF`. Version
-`0.8.0-beta1` (versionCode 10) is strictly read-only: it verifies the
-firmware gate **before** sending credentials, logs in over HTTPS with
-host-scoped first-use certificate pinning, enforces `resendOnExpired = false`
-by default for writes, validates `menuView` before `menuData`, and visually
-disables all unproven write controls (Wi-Fi edits, DNS/NextDNS writes, MAC
-blocking, reboot) until their real save requests are proven and verified on
-the owner's router (see docs/COMPATIBILITY.md).
+## الرخصة | License
 
-## الرخصة
-
-MIT — انظر [LICENSE](LICENSE).
+مرخّص بموجب رخصة **MIT** — راجع ملف [LICENSE](LICENSE).

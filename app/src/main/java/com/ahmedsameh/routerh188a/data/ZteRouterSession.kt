@@ -80,10 +80,21 @@ class ZteRouterSession(
     @Volatile
     private var rsaPublicKey: PublicKey? = null
 
+    @Volatile
+    private var sessionPin: String? = null
+
     private val cleanBaseUrl: String = baseUrl.trim().trimEnd('/')
 
     private val baseHost: String =
         runCatching { URI(cleanBaseUrl).host.orEmpty() }.getOrDefault("")
+
+    init {
+        if (enforcePinning) {
+            require(cleanBaseUrl.startsWith("https://", ignoreCase = true) && baseHost.isNotBlank()) {
+                "يجب أن يكون عنوان الراوتر عبر HTTPS فقط."
+            }
+        }
+    }
 
     /** Runs [block] alone against the router (the Lua httpd is single-threaded in practice). */
     suspend fun <T> serialized(block: suspend () -> T): T = queueMutex.withLock { block() }
@@ -92,6 +103,7 @@ class ZteRouterSession(
 
     fun invalidateSession() {
         loggedIn = false
+        lastSessToken = null
         cookies.clear()
     }
 
@@ -110,6 +122,8 @@ class ZteRouterSession(
         if (password.isBlank()) {
             throw IOException("لم يتم إدخال كلمة سر الراوتر في الإعدادات.")
         }
+        cookies.clear()
+        lastSessToken = null
         // Step 1: pre-login sess_token (also harvests the RSA public key
         // from the login page HTML served at GET /).
         val entryJson = parseLoginJsonOrThrow(
@@ -394,6 +408,7 @@ class ZteRouterSession(
                 if (pair.size != 2) continue
                 val cookieName = pair[0].trim()
                 val value = pair[1].trim()
+                if (!isSafeCookieToken(cookieName) || !isSafeCookieValue(value)) continue
                 val expired = value.isEmpty() || isCookieExpired(segments.drop(1))
                 if (expired) {
                     cookies.remove(cookieName)
@@ -519,8 +534,9 @@ class ZteRouterSession(
             val digest = java.security.MessageDigest.getInstance("SHA-256")
                 .digest(chain[0].encoded)
             val pin = digest.joinToString("") { "%02x".format(java.util.Locale.US, it) }
-            val saved = pinProvider()
+            val saved = pinProvider()?.takeIf { it.isNotBlank() } ?: sessionPin
             if (saved.isNullOrBlank()) {
+                sessionPin = pin
                 pinSaver(pin)
             } else if (!saved.equals(pin, ignoreCase = true)) {
                 throw CertificateException(
@@ -532,6 +548,12 @@ class ZteRouterSession(
 
         override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
     }
+
+    private fun isSafeCookieToken(name: String): Boolean =
+        name.isNotEmpty() && name.none { it <= ' ' || it == '\u007F' || it == ';' || it == '=' }
+
+    private fun isSafeCookieValue(value: String): Boolean =
+        value.none { it < ' ' || it == '\u007F' || it == ';' }
 
     companion object {
         private const val CONNECT_TIMEOUT_MS = 5_000

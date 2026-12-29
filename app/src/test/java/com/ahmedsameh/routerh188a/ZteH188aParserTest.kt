@@ -397,13 +397,22 @@ class ZteH188aParserTest {
     }
 
     @Test
-    fun pinHostMatch_scopesPinToConfiguredHostAndAllowsLegacyBlank() {
+    fun networkDiagnostics_invalidOrPublicGatewayFallsBackToDefault() {
+        assertEquals("192.168.1.1", NetworkDiagnostics.defaultTargets("8.8.8.8").first().second)
+        assertEquals("192.168.1.1", NetworkDiagnostics.defaultTargets("evil.example.com").first().second)
+        assertEquals("10.0.0.1", NetworkDiagnostics.defaultTargets("10.0.0.1").first().second)
+    }
+
+    @Test
+    fun pinHostMatch_scopesPinToConfiguredHostAndRestrictsLegacyBlankToDefault() {
         assertTrue(SecureCredentialsStore.isPinHostMatch("192.168.1.1", "192.168.1.1"))
         assertTrue(SecureCredentialsStore.isPinHostMatch("192.168.1.1 ", " 192.168.1.1"))
         assertTrue(SecureCredentialsStore.isPinHostMatch("Router.Local", "router.local"))
         assertFalse(SecureCredentialsStore.isPinHostMatch("192.168.1.1", "192.168.1.254"))
-        // Legacy pre-scoping pins have no saved host yet.
+        // Legacy pre-scoping pins only match the default gateway IP, never arbitrary hosts.
         assertTrue(SecureCredentialsStore.isPinHostMatch(null, "192.168.1.1"))
         assertTrue(SecureCredentialsStore.isPinHostMatch("", "192.168.1.1"))
+        assertFalse(SecureCredentialsStore.isPinHostMatch(null, "192.168.1.254"))
+        assertFalse(SecureCredentialsStore.isPinHostMatch("", "10.0.0.1"))
     }
 }

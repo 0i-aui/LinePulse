@@ -90,6 +90,7 @@ class SecureCredentialsStore(context: Context) {
 
         var passwordSavedOk = true
         if (newPassword != null) {
+            lastPasswordDecryptFailed = false
             if (newPassword.isEmpty()) {
                 editor.remove(KEY_PASSWORD_IV).remove(KEY_PASSWORD_ENC)
             } else {
@@ -148,6 +149,7 @@ class SecureCredentialsStore(context: Context) {
     }
 
     fun clearPassword() {
+        lastPasswordDecryptFailed = false
         prefs.edit()
             .remove(KEY_PASSWORD_IV)
             .remove(KEY_PASSWORD_ENC)
@@ -175,20 +177,24 @@ class SecureCredentialsStore(context: Context) {
 
     private fun encryptPasswordSafely(plaintext: String): Pair<String, String>? {
         val bytes = plaintext.toByteArray(Charsets.UTF_8)
-        return runCatching {
-            val cipher = Cipher.getInstance(TRANSFORMATION)
-            cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
-            val encrypted = cipher.doFinal(bytes)
-            Base64.encodeToString(cipher.iv, Base64.NO_WRAP) to
-                Base64.encodeToString(encrypted, Base64.NO_WRAP)
-        }.recoverCatching {
-            recreateKey()
-            val cipher = Cipher.getInstance(TRANSFORMATION)
-            cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
-            val encrypted = cipher.doFinal(bytes)
-            Base64.encodeToString(cipher.iv, Base64.NO_WRAP) to
-                Base64.encodeToString(encrypted, Base64.NO_WRAP)
-        }.getOrNull()
+        try {
+            return runCatching {
+                val cipher = Cipher.getInstance(TRANSFORMATION)
+                cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
+                val encrypted = cipher.doFinal(bytes)
+                Base64.encodeToString(cipher.iv, Base64.NO_WRAP) to
+                    Base64.encodeToString(encrypted, Base64.NO_WRAP)
+            }.recoverCatching {
+                recreateKey()
+                val cipher = Cipher.getInstance(TRANSFORMATION)
+                cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
+                val encrypted = cipher.doFinal(bytes)
+                Base64.encodeToString(cipher.iv, Base64.NO_WRAP) to
+                    Base64.encodeToString(encrypted, Base64.NO_WRAP)
+            }.getOrNull()
+        } finally {
+            bytes.fill(0)
+        }
     }
 
     private fun recreateKey() {
@@ -237,13 +243,17 @@ class SecureCredentialsStore(context: Context) {
         private const val GCM_TAG_BITS = 128
 
         /**
-         * Returns true if [savedHost] matches [requestedHost] (case-insensitive)
-         * or if [savedHost] is absent (legacy pre-host-scoping pin).
+         * Returns true only if [savedHost] matches [requestedHost] (case-insensitive),
+         * or if [savedHost] is absent (legacy pre-host-scoping pin) and [requestedHost]
+         * is the default gateway IP.
          */
         internal fun isPinHostMatch(savedHost: String?, requestedHost: String): Boolean {
             val cleanSaved = savedHost?.trim()
             val cleanRequested = requestedHost.trim()
-            return cleanSaved.isNullOrEmpty() || cleanSaved.equals(cleanRequested, ignoreCase = true)
+            if (cleanSaved.isNullOrEmpty()) {
+                return cleanRequested == RouterConnectionSettings.DEFAULT_GATEWAY_IP
+            }
+            return cleanSaved.equals(cleanRequested, ignoreCase = true)
         }
     }
 }
