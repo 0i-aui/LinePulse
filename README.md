@@ -1,4 +1,8 @@
-# LinePulse
+<p align="center">
+  <img src="app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png" width="112" height="112" alt="LinePulse App Icon" />
+</p>
+
+<h1 align="center">LinePulse</h1>
 
 <p align="center">
   <strong>تطبيق Android محلي وآمن لإدارة ومراقبة راوتر Vodafone Egypt ZTE ZXHN H188A</strong>
