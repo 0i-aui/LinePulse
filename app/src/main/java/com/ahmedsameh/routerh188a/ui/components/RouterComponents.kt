@@ -3,7 +3,6 @@ package com.ahmedsameh.routerh188a.ui.components
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -232,7 +231,7 @@ fun InfoRow(
             text = label,
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
@@ -249,6 +248,7 @@ fun InfoRow(
                     color = valueColor,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
                 )
             }
         } else {
@@ -258,6 +258,7 @@ fun InfoRow(
                 color = valueColor,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
             )
         }
     }
@@ -271,9 +272,12 @@ fun SpeedGaugeCard(
     accentColor: Color,
     icon: ImageVector,
     modifier: Modifier = Modifier,
+    hasValue: Boolean = true,
 ) {
     val ext = LocalRouterColors.current
-    val targetRatio = if (maxMbps > 0.0) {
+    val targetRatio = if (!hasValue) {
+        0f
+    } else if (maxMbps > 0.0) {
         (speedMbps / maxMbps).toFloat().coerceIn(0f, 1f)
     } else {
         (speedMbps / 100.0).toFloat().coerceIn(0f, 1f)
@@ -350,7 +354,7 @@ fun SpeedGaugeCard(
                         modifier = Modifier.padding(bottom = 2.dp),
                     ) {
                         Text(
-                            text = formatDecimal1(speedMbps),
+                            text = if (hasValue) formatDecimal1(speedMbps) else "--",
                             style = MaterialTheme.typography.headlineSmall.copy(
                                 fontFamily = JetBrainsMonoFontFamily,
                                 fontWeight = FontWeight.Bold,
@@ -368,7 +372,7 @@ fun SpeedGaugeCard(
                     }
                 }
             }
-            if (maxMbps > 0.0) {
+            if (hasValue && maxMbps > 0.0) {
                 Spacer(Modifier.height(6.dp))
                 val pct = ((speedMbps / maxMbps) * 100.0).toInt().coerceIn(0, 100)
                 CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {

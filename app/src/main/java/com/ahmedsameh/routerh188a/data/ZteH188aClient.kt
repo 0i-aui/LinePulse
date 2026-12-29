@@ -48,8 +48,8 @@ class ZteH188aClient(
     override suspend fun snapshot(): RouterSnapshot = withContext(Dispatchers.IO) {
         session.serialized {
             withTimeout(SNAPSHOT_OVERALL_TIMEOUT_MS) {
-                session.ensureLoggedIn()
                 val info = requireSupportedInfo()
+                session.ensureLoggedIn()
                 val sectionErrors = mutableMapOf<String, String>()
 
                 suspend fun section(key: String, block: suspend () -> String): String? =
@@ -70,10 +70,10 @@ class ZteH188aClient(
                 val wanCfgXml = section("wanConfig") {
                     session.fetchSection("wan_dsluser_config", "wan_dsluser_config_lua.lua")
                 }
-                val wifiXml = section("wifi") {
+                val wifiXml = section("wifi_status") {
                     session.fetchSection("wlanBasic", "wlan_status_lua.lua")
                 }
-                val radioXml = section("wifi") {
+                val radioXml = section("wifi_radio") {
                     session.fetchSection("wlanBasic", "wlan_basiconoff_lua.lua")
                 }
                 val devicesXml = section("devices") {
@@ -99,12 +99,21 @@ class ZteH188aClient(
                     )
                 } else {
                     DslInfo(
-                        lineStatus = "--",
+                        lineStatus = RouterSnapshot.ABSENT_VALUE,
                         downstreamMbps = 0.0,
                         upstreamMbps = 0.0,
                         attenuationDb = 0.0,
                         noiseMarginDb = 0.0,
-                        modulation = "--",
+                        modulation = RouterSnapshot.ABSENT_VALUE,
+                        hasDownstreamRate = false,
+                        hasUpstreamRate = false,
+                        hasMaxDownstreamRate = false,
+                        hasMaxUpstreamRate = false,
+                        hasAttenuation = false,
+                        hasUpstreamAttenuation = false,
+                        hasNoiseMargin = false,
+                        hasUpstreamNoiseMargin = false,
+                        hasCrcErrors = false,
                     )
                 }
                 val wifi = if (wifiXml != null) {
@@ -132,8 +141,8 @@ class ZteH188aClient(
     override suspend fun testConnection(): Result<RouterStatus> = withContext(Dispatchers.IO) {
         safeResult {
             session.serialized {
-                session.ensureLoggedIn()
                 val info = requireSupportedInfo()
+                session.ensureLoggedIn()
                 ZteH188aParser.parseStatus(info, cleanGatewayIp, dslStatusRaw = null)
             }
         }
@@ -160,11 +169,7 @@ class ZteH188aClient(
                 if (!update.password5g.isNullOrEmpty() && !NetworkValidators.isValidWifiPassword(update.password5g)) {
                     throw IllegalArgumentException("كلمة سر شبكة 5G يجب أن تكون بين 8 و63 حرفًا.")
                 }
-                session.serialized {
-                    session.ensureLoggedIn()
-                    requireSupportedInfo()
-                    throw IOException(WIFI_WRITE_UNPROVEN_MESSAGE)
-                }
+                throw IOException(WIFI_WRITE_UNPROVEN_MESSAGE)
             }
         }
 
@@ -197,37 +202,84 @@ class ZteH188aClient(
             throw IllegalArgumentException("عنوان DNS غير صالح. استخدم صيغة IPv4 مثل 1.1.1.1")
         }
         return session.serialized {
-            session.ensureLoggedIn()
-            requireSupportedInfo()
             if (!writesEnabled) throw IOException(BETA_WRITES_MESSAGE)
+            requireSupportedInfo()
+            session.ensureLoggedIn()
 
             val current = ZteH188aParser.parseDnsInfo(
                 session.fetchSection("lanMgrIpv4", "dhcp4s_dhcpbasiccfg_lua.lua"),
             )
+            val instId = current.instId?.takeIf { it.isNotBlank() }
+                ?: throw IOException("تعذر قراءة معرّف إعدادات DHCP (_InstID) من الراوتر؛ تم إيقاف التعديل للأمان.")
             // Prepared body shape (UI fields from lanMgrIpv4 + IF_ACTION).
             // The exact POST was NOT captured, so this path stays disabled
             // in the beta and is only exercised against the fake server.
             val fields = linkedMapOf(
                 "IF_ACTION" to "Apply",
-                "_InstID" to current.instId.orEmpty(),
-                "ServerEnable" to "1",
+                "_InstID" to instId,
+                "ServerEnable" to if (current.serverEnabled == false) "0" else "1",
                 "DNSServer1" to p,
                 "DNSServer2" to s,
-                "DnsServerSource" to "1",
+                "DnsServerSource" to (current.source ?: "1"),
             )
-            session.postSection("lanMgrIpv4", "dhcp4s_dhcpbasiccfg_lua.lua", fields)
+            session.postSection(
+                viewTag = "lanMgrIpv4",
+                dataTag = "dhcp4s_dhcpbasiccfg_lua.lua",
+                params = fields,
+                resendOnExpired = false,
+            )
 
             val after = ZteH188aParser.parseDnsInfo(
                 session.fetchSection("lanMgrIpv4", "dhcp4s_dhcpbasiccfg_lua.lua"),
             )
             val primaryMatches = after.primary == p
-            val secondaryMatches = s.isEmpty() || after.secondary == s
+            val secondaryMatches = if (s.isEmpty()) {
+                after.secondary.isEmpty() || after.secondary == RouterSnapshot.ABSENT_VALUE
+            } else {
+                after.secondary == s
+            }
             if (!primaryMatches || !secondaryMatches) {
+                val rollbackNote = attemptDnsRollback(instId, current)
                 throw IOException(
-                    "أرسلنا DNS ($p)، لكن الراوتر يعرض حاليًا (${after.primary} / ${after.secondary}) — لم يتم تأكيد التغيير.",
+                    "أرسلنا DNS ($p / ${s.ifEmpty { "--" }})، لكن الراوتر يعرض حاليًا " +
+                        "(${after.primary} / ${after.secondary}) — لم يتم تأكيد التغيير. $rollbackNote",
                 )
             }
             current
+        }
+    }
+
+    private suspend fun attemptDnsRollback(instId: String, previous: ZteH188aParser.DnsInfo): String {
+        if (!NetworkValidators.isValidIpv4(previous.primary)) {
+            return "تعذرت الاستعادة التلقائية لعدم توفر قيمة سابقة صالحة."
+        }
+        val prevSecondary = previous.secondary.takeUnless { it == RouterSnapshot.ABSENT_VALUE }.orEmpty()
+        return runCatching {
+            val rollbackFields = linkedMapOf(
+                "IF_ACTION" to "Apply",
+                "_InstID" to instId,
+                "ServerEnable" to if (previous.serverEnabled == false) "0" else "1",
+                "DNSServer1" to previous.primary,
+                "DNSServer2" to prevSecondary,
+                "DnsServerSource" to (previous.source ?: "1"),
+            )
+            session.postSection(
+                viewTag = "lanMgrIpv4",
+                dataTag = "dhcp4s_dhcpbasiccfg_lua.lua",
+                params = rollbackFields,
+                resendOnExpired = false,
+            )
+            val verified = ZteH188aParser.parseDnsInfo(
+                session.fetchSection("lanMgrIpv4", "dhcp4s_dhcpbasiccfg_lua.lua"),
+            )
+            val verifiedPrevSecondary = verified.secondary.takeUnless { it == RouterSnapshot.ABSENT_VALUE }.orEmpty()
+            if (verified.primary == previous.primary && verifiedPrevSecondary == prevSecondary) {
+                "تمت استعادة DNS السابق (${previous.primary}) وتأكيده."
+            } else {
+                "فشل تأكيد الاستعادة التلقائية؛ تحقق من صفحة الراوتر يدويًا."
+            }
+        }.getOrElse {
+            "تعذرت الاستعادة التلقائية؛ تحقق من صفحة الراوتر يدويًا."
         }
     }
 
@@ -237,26 +289,18 @@ class ZteH188aClient(
                 if (!NetworkValidators.isValidMac(macAddress)) {
                     throw IllegalArgumentException("صيغة MAC Address غير صالحة (مثال: AA:BB:CC:DD:EE:FF).")
                 }
-                session.serialized {
-                    session.ensureLoggedIn()
-                    requireSupportedInfo()
-                    // The capture proves the policy POST shape but not the
-                    // slot-to-MAC mapping inside Alias, and the current
-                    // phone must never be blocked by a guess. Fail closed.
-                    throw IOException(
-                        if (writesEnabled) MAC_WRITE_UNPROVEN_MESSAGE else BETA_WRITES_MESSAGE,
-                    )
-                }
+                // The capture proves the policy POST shape but not the
+                // slot-to-MAC mapping inside Alias, and the current
+                // phone must never be blocked by a guess. Fail closed locally.
+                throw IOException(
+                    if (writesEnabled) MAC_WRITE_UNPROVEN_MESSAGE else BETA_WRITES_MESSAGE,
+                )
             }
         }
 
     override suspend fun reboot(): Result<Unit> = withContext(Dispatchers.IO) {
         safeResult {
-            session.serialized {
-                session.ensureLoggedIn()
-                requireSupportedInfo()
-                throw IOException(REBOOT_UNPROVEN_MESSAGE)
-            }
+            throw IOException(REBOOT_UNPROVEN_MESSAGE)
         }
     }
 

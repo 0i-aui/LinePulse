@@ -157,22 +157,35 @@ object ZteH188aParser {
         return merged
     }
 
-    fun parseActionResult(body: String): ActionResult {
-        if (isSessionExpiredResponse(body, expectXmlParams = true)) {
+    fun parseActionResult(body: String, strictWriteExpiry: Boolean = false): ActionResult {
+        if (strictWriteExpiry) {
+            if (isExplicitSessionExpired(body)) return ActionResult.SessionExpired
+        } else if (isSessionExpiredResponse(body, expectXmlParams = true)) {
             return ActionResult.SessionExpired
         }
         val flat = parseFlatParams(body)
         val errorId = flat["IF_ERRORID"]?.trim()
         val errorStr = flat["IF_ERRORSTR"]?.trim().orEmpty()
         return when {
-            errorId == "0" || errorStr.equals("SUCC", ignoreCase = true) -> ActionResult.Success
             errorStr.contains("session", ignoreCase = true) ||
                 errorStr.contains("expired", ignoreCase = true) ||
                 errorStr.contains("timeout", ignoreCase = true) -> ActionResult.SessionExpired
+            errorId != null && errorId != "0" ->
+                ActionResult.Error(translateRouterError(errorStr.ifEmpty { "IF_ERRORID=$errorId" }))
+            errorId == "0" || (errorId == null && errorStr.equals("SUCC", ignoreCase = true)) ->
+                ActionResult.Success
             errorId != null || errorStr.isNotEmpty() ->
                 ActionResult.Error(translateRouterError(errorStr.ifEmpty { "IF_ERRORID=$errorId" }))
             else -> ActionResult.Error("لم يرجع الراوتر تأكيدًا صريحًا لنجاح العملية.")
         }
+    }
+
+    /** Explicit session-expiry markers only (safe for write POSTs to avoid blind retries). */
+    private fun isExplicitSessionExpired(body: String): Boolean {
+        if (body.isBlank()) return false
+        if (body.contains("Frm_Password")) return true
+        val trimmed = body.trimStart()
+        return trimmed.startsWith("{") && body.contains("\"sess_token\"")
     }
 
     /**
@@ -182,9 +195,7 @@ object ZteH188aParser {
      */
     fun isSessionExpiredResponse(body: String, expectXmlParams: Boolean = true): Boolean {
         if (body.isBlank()) return false
-        if (body.contains("Frm_Password")) return true
-        val trimmed = body.trimStart()
-        if (trimmed.startsWith("{") && body.contains("\"sess_token\"")) return true
+        if (isExplicitSessionExpired(body)) return true
         if (!expectXmlParams) return false
         val hasXmlParams = body.contains("<ParaName>") || body.contains("<paraName>", ignoreCase = true)
         val hasErrorBlock = body.contains("IF_ERRORID") || body.contains("ajax_response_xml_root")
@@ -240,7 +251,7 @@ object ZteH188aParser {
         val connectionState = dslStatusRaw?.trim()?.takeIf { it.isNotEmpty() }
             ?: "غير متاح من الراوتر"
         return RouterStatus(
-            model = "ZTE ZXHN H188A",
+            model = "--",
             firmware = firmware,
             connectionState = connectionState,
             uptime = uptime,
@@ -259,20 +270,68 @@ object ZteH188aParser {
      */
     fun parseDslInfo(xml: String, modulationRaw: String? = null): DslInfo {
         val params = parseFlatParams(xml)
-        fun kbps(name: String): Double = params[name]?.toDoubleOrNull() ?: 0.0
+        val notes = mutableListOf<String>()
+
+        fun parseKbps(name: String, label: String): Pair<Double, Boolean> {
+            val raw = params[name]?.trim()
+            if (raw.isNullOrEmpty()) return 0.0 to false
+            val value = raw.toDoubleOrNull()
+            if (value == null || !value.isFinite() || value < 0.0) {
+                notes += "$label (قيمة خام غير متوقعة: $raw)"
+                return 0.0 to false
+            }
+            return round1(value / 1000.0) to true
+        }
+
+        fun parseDb(name: String, label: String): Pair<Double, Boolean> {
+            val raw = params[name]?.trim()
+            if (raw.isNullOrEmpty()) return 0.0 to false
+            val value = raw.toDoubleOrNull()
+            if (value == null || !value.isFinite() || value < 0.0) {
+                notes += "$label (قيمة خام غير متوقعة: $raw)"
+                return 0.0 to false
+            }
+            val (scaled, ambiguous) = scaleTenthDbWithFlag(raw, value)
+            if (ambiguous) {
+                notes += "$label: عُرضت القيمة الخام ($raw) لأنها خارج نطاق القسمة المفترض (≥ 25)"
+            }
+            return round1(scaled) to true
+        }
+
+        val (downMbps, hasDown) = parseKbps("Downstream_current_rate", "التنزيل")
+        val (upMbps, hasUp) = parseKbps("Upstream_current_rate", "الرفع")
+        val (maxDownMbps, hasMaxDown) = parseKbps("Downstream_max_rate", "أقصى تنزيل")
+        val (maxUpMbps, hasMaxUp) = parseKbps("Upstream_max_rate", "أقصى رفع")
+        val (downAtt, hasDownAtt) = parseDb("Downstream_attenuation", "توهين التنزيل")
+        val (upAtt, hasUpAtt) = parseDb("Upstream_attenuation", "توهين الرفع")
+        val (downNoise, hasDownNoise) = parseDb("Downstream_noise_margin", "SNR التنزيل")
+        val (upNoise, hasUpNoise) = parseDb("Upstream_noise_margin", "SNR الرفع")
+        val crcRaw = params["DownCrc_errors"]?.trim()?.toIntOrNull()
+        val hasCrc = crcRaw != null && crcRaw >= 0
         val modulation = modulationRaw?.trim()?.takeIf { it.isNotEmpty() } ?: "--"
+
         return DslInfo(
             lineStatus = params["Status"]?.trim()?.takeIf { it.isNotEmpty() } ?: "--",
-            downstreamMbps = round1(kbps("Downstream_current_rate") / 1000.0),
-            upstreamMbps = round1(kbps("Upstream_current_rate") / 1000.0),
-            attenuationDb = round1(scaleTenthDb(params["Downstream_attenuation"])),
-            noiseMarginDb = round1(scaleTenthDb(params["Downstream_noise_margin"])),
-            maxDownstreamMbps = round1(kbps("Downstream_max_rate") / 1000.0),
-            maxUpstreamMbps = round1(kbps("Upstream_max_rate") / 1000.0),
+            downstreamMbps = downMbps,
+            upstreamMbps = upMbps,
+            attenuationDb = downAtt,
+            noiseMarginDb = downNoise,
+            maxDownstreamMbps = maxDownMbps,
+            maxUpstreamMbps = maxUpMbps,
             modulation = modulation,
-            upstreamAttenuationDb = round1(scaleTenthDb(params["Upstream_attenuation"])),
-            upstreamNoiseMarginDb = round1(scaleTenthDb(params["Upstream_noise_margin"])),
-            crcErrors = (params["DownCrc_errors"]?.toIntOrNull() ?: 0).coerceAtLeast(0),
+            upstreamAttenuationDb = upAtt,
+            upstreamNoiseMarginDb = upNoise,
+            crcErrors = (crcRaw ?: 0).coerceAtLeast(0),
+            hasDownstreamRate = hasDown,
+            hasUpstreamRate = hasUp,
+            hasMaxDownstreamRate = hasMaxDown,
+            hasMaxUpstreamRate = hasMaxUp,
+            hasAttenuation = hasDownAtt,
+            hasUpstreamAttenuation = hasUpAtt,
+            hasNoiseMargin = hasDownNoise,
+            hasUpstreamNoiseMargin = hasUpNoise,
+            hasCrcErrors = hasCrc,
+            scalingNote = notes.takeIf { it.isNotEmpty() }?.joinToString(" • "),
         )
     }
 
@@ -283,7 +342,8 @@ object ZteH188aParser {
      * Wi-Fi read state from wlan_status_lua.lua (APN instances) plus
      * wlan_basiconoff_lua.lua (radio on/off per band). The primary network
      * of each band is its first APN instance; guest BSSIDs are ignored.
-     * Band comes from the router-reported Band field ("2.4GHz" / "5GHz").
+     * Band comes strictly from the router-reported Band field ("2.4GHz" / "5GHz");
+     * unknown/absent bands are never guessed as 2.4 GHz.
      * Router-absent 5 GHz simply yields nulls — never invented values.
      */
     fun parseWifiSettings(statusXml: String, basicOnOffXml: String): WifiSettings {
@@ -291,15 +351,20 @@ object ZteH188aParser {
             .filter { it["_InstID"]?.contains("APN", ignoreCase = true) == true }
         fun is5g(inst: Map<String, String>): Boolean =
             inst["Band"]?.contains("5", ignoreCase = true) == true
+        fun is24g(inst: Map<String, String>): Boolean =
+            inst["Band"]?.contains("2.4", ignoreCase = true) == true
 
-        val primary24 = apns.firstOrNull { !is5g(it) }
+        val primary24 = apns.firstOrNull { is24g(it) }
         val primary5 = apns.firstOrNull { is5g(it) }
 
         val radios = parseXmlInstances(basicOnOffXml)
             .filter { it["RadioStatus"] != null }
         fun radioOn(band5g: Boolean): Boolean? {
-            val inst = radios.firstOrNull { (it["Band"]?.contains("5", ignoreCase = true) == true) == band5g }
-                ?: return null
+            val inst = radios.firstOrNull { inst ->
+                val band = inst["Band"] ?: return@firstOrNull false
+                if (band5g) band.contains("5", ignoreCase = true)
+                else band.contains("2.4", ignoreCase = true)
+            } ?: return null
             return inst["RadioStatus"]?.trim() == "1"
         }
 
@@ -440,18 +505,27 @@ object ZteH188aParser {
         return "${parts[0]}.•••.•••.${parts[3]}"
     }
 
+    fun maskSsid(ssid: String): String {
+        val trimmed = ssid.trim()
+        if (trimmed.isEmpty() || trimmed == RouterSnapshot.ABSENT_VALUE) return trimmed
+        if (trimmed.length <= 2) return "••"
+        return "${trimmed.take(2)}••••${trimmed.takeLast(1)}"
+    }
+
     private fun maskSerial(serial: String): String {
         if (serial.length <= 6) return "••••••"
         return "${serial.take(3)}••••••${serial.takeLast(3)}"
     }
 
-    private fun scaleTenthDb(raw: String?): Double {
-        val trimmed = raw?.trim().orEmpty()
-        if (trimmed.isEmpty()) return 0.0
-        val value = trimmed.toDoubleOrNull() ?: return 0.0
-        if (!value.isFinite() || value <= 0.0) return 0.0
-        // ZTE reports integer tenths of dB (e.g. 55 -> 5.5 dB, 145 -> 14.5 dB)
-        return if (!trimmed.contains('.') && value >= 25.0) value / 10.0 else value
+    private fun scaleTenthDbWithFlag(trimmed: String, value: Double): Pair<Double, Boolean> {
+        if (value == 0.0) return 0.0 to false
+        // ZTE reports integer tenths of dB (e.g. 55 -> 5.5 dB, 145 -> 14.5 dB).
+        // Integer values in 1..24 are ambiguous (e.g. 12 could be 1.2 dB or 12 dB),
+        // so keep raw and flag ambiguous rather than silently mis-scaling.
+        if (!trimmed.contains('.')) {
+            return if (value >= 25.0) (value / 10.0) to false else value to true
+        }
+        return value to false
     }
 
     private fun round1(value: Double): Double =

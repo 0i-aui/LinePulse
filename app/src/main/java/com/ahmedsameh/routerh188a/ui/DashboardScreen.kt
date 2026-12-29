@@ -127,7 +127,9 @@ fun RouterDashboard(
             displayName = displayName,
             onConfirm = {
                 deviceToBlock = null
-                viewModel.setDeviceBlockedByMac(target.macAddress, displayName, true)
+                onRequestSensitiveAuth("حظر جهاز") {
+                    viewModel.setDeviceBlockedByMac(target.macAddress, displayName, true)
+                }
             },
             onDismiss = { deviceToBlock = null },
         )
@@ -141,7 +143,9 @@ fun RouterDashboard(
                 val mac = manualMacInput.trim()
                 showManualBlockDialog = false
                 manualMacInput = ""
-                viewModel.setDeviceBlockedByMac(mac, mac, true)
+                onRequestSensitiveAuth("حظر جهاز يدويًا") {
+                    viewModel.setDeviceBlockedByMac(mac, mac, true)
+                }
             },
             onDismiss = {
                 showManualBlockDialog = false
@@ -194,7 +198,7 @@ fun RouterDashboard(
                         ) {
                             Column {
                                 Text(
-                                    text = "Router H188A",
+                                    text = "LinePulse",
                                     style = MaterialTheme.typography.titleLarge,
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 1,
@@ -254,13 +258,21 @@ fun RouterDashboard(
                         }
                         IconButton(
                             onClick = { showRebootDialog = true },
-                            enabled = uiState.snapshot != null && !uiState.isBusy,
+                            enabled = uiState.writesEnabled && uiState.snapshot != null && !uiState.isBusy,
                             modifier = Modifier.testTag("topbar_reboot_button"),
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.PowerSettingsNew,
-                                contentDescription = "إعادة تشغيل",
-                                tint = MaterialTheme.colorScheme.primary,
+                                contentDescription = if (uiState.writesEnabled) {
+                                    "إعادة تشغيل"
+                                } else {
+                                    "إعادة التشغيل (معطّلة في البيتا)"
+                                },
+                                tint = if (uiState.writesEnabled) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                                },
                             )
                         }
                     },
@@ -372,6 +384,7 @@ fun RouterDashboard(
                                             loadError = uiState.loadError,
                                             hideSensitiveInfo = uiState.hideSensitiveInfo,
                                             showMobileDataWarning = !isOnLocalNetwork,
+                                            writesEnabled = uiState.writesEnabled,
                                             onCopiedMessage = viewModel::postMessage,
                                             onRetry = { viewModel.refresh(resetSnapshot = false) },
                                             onOpenSettings = { viewModel.selectTab(RouterTab.SETTINGS) },
@@ -384,6 +397,7 @@ fun RouterDashboard(
                                             snapshot = uiState.snapshot,
                                             listState = wifiListState,
                                             isBusy = uiState.isBusy,
+                                            writesEnabled = uiState.writesEnabled,
                                             saveSuccessCount = uiState.wifiSaveCount,
                                             onCopiedMessage = viewModel::postMessage,
                                             onSaveWifi = { update ->
@@ -398,6 +412,7 @@ fun RouterDashboard(
                                             listState = devicesListState,
                                             deviceAliases = uiState.deviceAliases,
                                             isBusy = uiState.isBusy,
+                                            writesEnabled = uiState.writesEnabled,
                                             hideSensitiveInfo = uiState.hideSensitiveInfo,
                                             pingResults = uiState.pingResults,
                                             isPinging = uiState.isPinging,
@@ -413,11 +428,13 @@ fun RouterDashboard(
                                                 if (block) {
                                                     deviceToBlock = device
                                                 } else {
-                                                    viewModel.setDeviceBlockedByMac(
-                                                        device.macAddress,
-                                                        viewModel.resolveDisplayName(device),
-                                                        false,
-                                                    )
+                                                    onRequestSensitiveAuth("فك حظر جهاز") {
+                                                        viewModel.setDeviceBlockedByMac(
+                                                            device.macAddress,
+                                                            viewModel.resolveDisplayName(device),
+                                                            false,
+                                                        )
+                                                    }
                                                 }
                                             },
                                             onApplyDns = { primary, secondary ->
@@ -430,6 +447,7 @@ fun RouterDashboard(
                                             connectionSettings = uiState.connectionSettings,
                                             listState = settingsListState,
                                             isBusy = uiState.isBusy,
+                                            writesEnabled = uiState.writesEnabled,
                                             testResultMessage = uiState.testResultMessage,
                                             testResultIsSuccess = uiState.testResultIsSuccess,
                                             onMessage = viewModel::postMessage,
@@ -437,7 +455,7 @@ fun RouterDashboard(
                                             onTestConnection = viewModel::testConnectionDraft,
                                             onThemeModeChange = viewModel::setThemeMode,
                                             onSecurityOptionsChange = viewModel::setSecurityOptions,
-                                            canLogout = true,
+                                            canLogout = uiState.snapshot != null,
                                             onLogout = viewModel::logoutRouter,
                                             onClearPassword = {
                                                 onRequestSensitiveAuth("مسح كلمة سر الراوتر المحفوظة") {

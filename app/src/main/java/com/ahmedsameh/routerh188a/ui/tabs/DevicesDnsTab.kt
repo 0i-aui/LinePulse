@@ -92,6 +92,7 @@ fun DevicesAndDnsTab(
     listState: LazyListState,
     deviceAliases: Map<String, String>,
     isBusy: Boolean,
+    writesEnabled: Boolean = false,
     hideSensitiveInfo: Boolean,
     pingResults: List<PingTargetResult>,
     isPinging: Boolean,
@@ -108,10 +109,10 @@ fun DevicesAndDnsTab(
     var searchQuery by remember { mutableStateOf("") }
     var deviceFilter by remember { mutableStateOf(DeviceFilter.ALL) }
     var primaryDns by remember(snapshot?.primaryDns) {
-        mutableStateOf(snapshot?.primaryDns?.takeUnless { it == "—" } ?: "")
+        mutableStateOf(snapshot?.primaryDns?.takeUnless { it == RouterSnapshot.ABSENT_VALUE } ?: "")
     }
     var secondaryDns by remember(snapshot?.secondaryDns) {
-        mutableStateOf(snapshot?.secondaryDns?.takeUnless { it == "—" } ?: "")
+        mutableStateOf(snapshot?.secondaryDns?.takeUnless { it == RouterSnapshot.ABSENT_VALUE } ?: "")
     }
 
     val allDevices = snapshot?.devices.orEmpty()
@@ -127,7 +128,7 @@ fun DevicesAndDnsTab(
         }
         online to blocked
     }
-    val filteredDevices = remember(allDevices, normalizedAliases, deviceFilter, searchQuery) {
+    val filteredDevices = remember(allDevices, normalizedAliases, deviceFilter, searchQuery, hideSensitiveInfo) {
         val q = searchQuery.trim()
         allDevices.filter { dev ->
             val alias = normalizedAliases[NetworkValidators.normalizeMac(dev.macAddress)]
@@ -140,10 +141,12 @@ fun DevicesAndDnsTab(
             val matchesSearch = q.isEmpty() ||
                 displayName.contains(q, ignoreCase = true) ||
                 dev.name.contains(q, ignoreCase = true) ||
-                dev.ipAddress.contains(q, ignoreCase = true) ||
                 dev.ipMasked.contains(q, ignoreCase = true) ||
                 dev.macMasked.contains(q, ignoreCase = true) ||
-                dev.macAddress.contains(q, ignoreCase = true)
+                (!hideSensitiveInfo && (
+                    dev.ipAddress.contains(q, ignoreCase = true) ||
+                        dev.macAddress.contains(q, ignoreCase = true)
+                    ))
             matchesFilter && matchesSearch
         }
     }
@@ -168,13 +171,21 @@ fun DevicesAndDnsTab(
                     // Preserves 48dp minimum touch target
                     IconButton(
                         onClick = onManualBlockClick,
-                        enabled = !isBusy,
+                        enabled = writesEnabled && !isBusy,
                         modifier = Modifier.testTag("manual_block_mac_button"),
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Add,
-                            contentDescription = "حظر MAC يدويًا",
-                            tint = MaterialTheme.colorScheme.primary,
+                            contentDescription = if (writesEnabled) {
+                                "حظر MAC يدويًا"
+                            } else {
+                                "حظر MAC يدويًا (معطّل في البيتا)"
+                            },
+                            tint = if (writesEnabled) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                            },
                         )
                     }
                 },
@@ -215,6 +226,12 @@ fun DevicesAndDnsTab(
                         )
                     }
                 }
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = "ملاحظة: الظهور في جدول DHCP لا يضمن اتصال الجهاز حاليًا.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
 
@@ -255,13 +272,14 @@ fun DevicesAndDnsTab(
                 }
             }
         } else {
-            items(filteredDevices, key = { it.macAddress }) { device ->
+            items(filteredDevices, key = { NetworkValidators.normalizeMac(it.macAddress) }) { device ->
                 val alias = normalizedAliases[NetworkValidators.normalizeMac(device.macAddress)]
                 DeviceCard(
                     device = device,
                     alias = alias,
                     hideSensitiveInfo = hideSensitiveInfo,
                     isBusy = isBusy,
+                    writesEnabled = writesEnabled,
                     onRename = { onRenameDevice(device) },
                     onCopyMac = {
                         copySensitiveToClipboard(context, "MAC Address", device.macAddress)
@@ -281,7 +299,7 @@ fun DevicesAndDnsTab(
                 AlertBanner(
                     icon = Icons.Rounded.Info,
                     title = "نسخة البيتا للقراءة فقط",
-                    message = "تطبيق DNS وNextDNS سيُفعّلان في الإصدار المستقر بعد إثبات طلب الحفظ من الراوتر. حتى ذلك الحين يمكنك تغيير DNS من صفحة الراوتر (قسم DHCP Server) وسترجع القراءة هنا بالقيم الجديدة. التطبيق سيحفظ DNS الحالي قبل أي تطبيق مستقبلي وسيسترجعه عند الحاجة.",
+                    message = "تطبيق DNS وNextDNS معطّل في البيتا حتى إثبات طلب الحفظ من الراوتر. يعمل NextDNS عبر DNS الـLAN فقط بدون مفتاح API، مع حفظ القيم السابقة واسترجاعها وإعادة القراءة بعد التعديل. تنبيه: IPv6 DNS أو Private DNS (DoT) أو VPN قد تتجاوز DNS الخاص بالراوتر.",
                     containerColor = MaterialTheme.colorScheme.secondaryContainer,
                     contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
                 )
@@ -322,6 +340,7 @@ fun DevicesAndDnsTab(
                     value = primaryDns,
                     onValueChange = { primaryDns = it },
                     label = "DNS الأساسي",
+                    enabled = writesEnabled && !isBusy,
                     keyboardType = KeyboardType.Number,
                     isError = !primaryValid,
                     supportingText = if (!primaryValid) "صيغة IPv4 غير صالحة" else null,
@@ -334,6 +353,7 @@ fun DevicesAndDnsTab(
                     value = secondaryDns,
                     onValueChange = { secondaryDns = it },
                     label = "DNS الاحتياطي (اختياري)",
+                    enabled = writesEnabled && !isBusy,
                     keyboardType = KeyboardType.Number,
                     isError = !secondaryValid,
                     supportingText = if (!secondaryValid) "صيغة IPv4 غير صالحة" else null,
@@ -344,13 +364,16 @@ fun DevicesAndDnsTab(
                 Spacer(Modifier.height(12.dp))
                 Button(
                     onClick = { onApplyDns(primaryDns.trim(), secondaryDns.trim()) },
-                    enabled = !isBusy && primaryDns.isNotBlank() && primaryValid && secondaryValid,
+                    enabled = writesEnabled && !isBusy && primaryDns.isNotBlank() && primaryValid && secondaryValid,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(48.dp)
                         .testTag("apply_dns_button"),
                 ) {
-                    Text("تطبيق إعدادات DNS", fontWeight = FontWeight.Bold)
+                    Text(
+                        if (writesEnabled) "تطبيق إعدادات DNS" else "تطبيق إعدادات DNS (معطّل في البيتا)",
+                        fontWeight = FontWeight.Bold,
+                    )
                 }
             }
         }
@@ -404,6 +427,7 @@ private fun DeviceCard(
     alias: String?,
     hideSensitiveInfo: Boolean,
     isBusy: Boolean,
+    writesEnabled: Boolean,
     onRename: () -> Unit,
     onCopyMac: () -> Unit,
     onToggleBlock: () -> Unit,
@@ -528,15 +552,29 @@ private fun DeviceCard(
                 }
                 OutlinedButton(
                     onClick = onToggleBlock,
-                    enabled = !isBusy,
+                    enabled = writesEnabled && !isBusy,
                     border = BorderStroke(
                         1.dp,
-                        if (device.isBlocked) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.error,
+                        if (!writesEnabled) {
+                            MaterialTheme.colorScheme.outlineVariant
+                        } else if (device.isBlocked) {
+                            MaterialTheme.colorScheme.tertiary
+                        } else {
+                            MaterialTheme.colorScheme.error
+                        },
                     ),
                 ) {
                     Text(
-                        text = if (device.isBlocked) "فك الحظر" else "حظر الجهاز",
-                        color = if (device.isBlocked) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.error,
+                        text = when {
+                            !writesEnabled -> "الحظر معطّل"
+                            device.isBlocked -> "فك الحظر"
+                            else -> "حظر الجهاز"
+                        },
+                        color = when {
+                            !writesEnabled -> MaterialTheme.colorScheme.onSurfaceVariant
+                            device.isBlocked -> MaterialTheme.colorScheme.tertiary
+                            else -> MaterialTheme.colorScheme.error
+                        },
                         fontWeight = FontWeight.SemiBold,
                     )
                 }
@@ -620,11 +658,12 @@ private fun PingResultRow(result: PingTargetResult) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.weight(1f),
             ) {
                 Box(
                     modifier = Modifier
@@ -636,12 +675,16 @@ private fun PingResultRow(result: PingTargetResult) {
                     text = result.label,
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                     Text(
                         text = "(${result.host})",
                         style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }

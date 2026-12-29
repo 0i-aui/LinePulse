@@ -78,8 +78,17 @@ data class DslInfo(
     val upstreamAttenuationDb: Double = 0.0,
     val upstreamNoiseMarginDb: Double = 0.0,
     val crcErrors: Int = 0,
-) {
-}
+    val hasDownstreamRate: Boolean = true,
+    val hasUpstreamRate: Boolean = true,
+    val hasMaxDownstreamRate: Boolean = true,
+    val hasMaxUpstreamRate: Boolean = true,
+    val hasAttenuation: Boolean = true,
+    val hasUpstreamAttenuation: Boolean = true,
+    val hasNoiseMargin: Boolean = true,
+    val hasUpstreamNoiseMargin: Boolean = true,
+    val hasCrcErrors: Boolean = true,
+    val scalingNote: String? = null,
+)
 
 
 data class DnsPreset(
@@ -147,7 +156,11 @@ data class RouterSnapshot(
     val dnsSource: String? = null,
     /** Non-empty when one or more router endpoints failed during partial fetch. */
     val sectionErrors: Map<String, String> = emptyMap(),
-)
+) {
+    companion object {
+        const val ABSENT_VALUE = "--"
+    }
+}
 
 data class RouterConnectionSettings(
     val gatewayIp: String = DEFAULT_GATEWAY_IP,

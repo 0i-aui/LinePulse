@@ -72,14 +72,18 @@ object NetworkDiagnostics {
         }
     }.distinctUntilChanged()
 
-    suspend fun measureLatencies(gatewayIp: String): List<PingTargetResult> = withContext(Dispatchers.IO) {
+    internal fun defaultTargets(gatewayIp: String): List<Triple<String, String, Int>> {
         val cleanGateway = gatewayIp.trim().ifEmpty { RouterConnectionSettings.DEFAULT_GATEWAY_IP }
-        val targets = listOf(
-            Triple("الراوتر", cleanGateway, 80),
+        return listOf(
+            Triple("الراوتر (HTTPS)", cleanGateway, 443),
             Triple("Cloudflare DNS", "1.1.1.1", 443),
             Triple("Google DNS", "8.8.8.8", 443),
             Triple("Quad9 DNS", "9.9.9.9", 443),
         )
+    }
+
+    suspend fun measureLatencies(gatewayIp: String): List<PingTargetResult> = withContext(Dispatchers.IO) {
+        val targets = defaultTargets(gatewayIp)
         coroutineScope {
             targets.map { (label, host, port) ->
                 async { probeTcp(label, host, port) }

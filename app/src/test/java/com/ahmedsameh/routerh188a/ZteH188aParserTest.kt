@@ -1,5 +1,7 @@
 package com.ahmedsameh.routerh188a
 
+import com.ahmedsameh.routerh188a.data.NetworkDiagnostics
+import com.ahmedsameh.routerh188a.data.SecureCredentialsStore
 import com.ahmedsameh.routerh188a.data.ZteH188aParser
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -153,11 +155,70 @@ class ZteH188aParserTest {
     }
 
     @Test
-    fun parseDslInfo_missingFieldsAreZeroNotInvented() {
+    fun parseStatus_doesNotInventModel() {
+        val info = mapOf("SoftwareVer" to "H188A V2.1.1P9N3_VDF")
+        val status = ZteH188aParser.parseStatus(info, "192.168.1.1", dslStatusRaw = null)
+        assertEquals("--", status.model)
+    }
+
+    @Test
+    fun parseDslInfo_missingFieldsAreFlaggedNotInvented() {
         val dsl = ZteH188aParser.parseDslInfo("<Instance></Instance>")
         assertEquals("--", dsl.lineStatus)
         assertEquals("--", dsl.modulation)
+        assertFalse(dsl.hasDownstreamRate)
+        assertFalse(dsl.hasUpstreamRate)
+        assertFalse(dsl.hasMaxDownstreamRate)
+        assertFalse(dsl.hasMaxUpstreamRate)
+        assertFalse(dsl.hasNoiseMargin)
+        assertFalse(dsl.hasUpstreamNoiseMargin)
+        assertFalse(dsl.hasAttenuation)
+        assertFalse(dsl.hasUpstreamAttenuation)
+        assertFalse(dsl.hasCrcErrors)
         assertEquals(0.0, dsl.downstreamMbps, 0.001)
+    }
+
+    @Test
+    fun parseDslInfo_ambiguousSmallIntegerDbKeptRawWithNote() {
+        val body = instance(
+            "DEV.DSL",
+            "Downstream_noise_margin" to "12",
+            "Upstream_attenuation" to "24",
+            "Downstream_current_rate" to "50000",
+        )
+        val dsl = ZteH188aParser.parseDslInfo(body)
+        assertEquals(12.0, dsl.noiseMarginDb, 0.001)
+        assertEquals(24.0, dsl.upstreamAttenuationDb, 0.001)
+        assertTrue(dsl.scalingNote != null && dsl.scalingNote!!.contains("12"))
+        assertTrue(dsl.scalingNote!!.contains("24"))
+    }
+
+    @Test
+    fun parseDslInfo_negativeRateFlaggedRawWithNote() {
+        val body = instance("DEV.DSL", "Downstream_current_rate" to "-500")
+        val dsl = ZteH188aParser.parseDslInfo(body)
+        assertFalse(dsl.hasDownstreamRate)
+        assertTrue(dsl.scalingNote != null && dsl.scalingNote!!.contains("-500"))
+    }
+
+    @Test
+    fun parseWifiSettings_unknownBandNotGuessedAs24g() {
+        val statusXml = instance(
+            "DEV.WIFI.APN1",
+            "ESSID" to "UnknownBandNet",
+            "Enable" to "1",
+        )
+        val wifi = ZteH188aParser.parseWifiSettings(statusXml, "")
+        assertEquals("--", wifi.ssid)
+        assertNull(wifi.ssid5g)
+        assertEquals("--", wifi.band)
+    }
+
+    @Test
+    fun maskSsid_masksCharactersAndPreservesAbsent() {
+        assertEquals("--", ZteH188aParser.maskSsid("--"))
+        assertEquals("••", ZteH188aParser.maskSsid("AB"))
+        assertEquals("My••••k", ZteH188aParser.maskSsid("MyNetwork"))
     }
 
     @Test
@@ -292,6 +353,25 @@ class ZteH188aParserTest {
     }
 
     @Test
+    fun actionResult_nonzeroErrorIdOverridesSuccString() {
+        val bad = xml("IF_ERRORID" to "-1", "IF_ERRORSTR" to "SUCC")
+        val result = ZteH188aParser.parseActionResult(bad)
+        assertTrue(result is ZteH188aParser.ActionResult.Error)
+    }
+
+    @Test
+    fun actionResult_strictWriteExpiryRejectsUnexpectedHtmlWithoutRetrying() {
+        val randomHtml = "<html><body>OK saved</body></html>"
+        val result = ZteH188aParser.parseActionResult(randomHtml, strictWriteExpiry = true)
+        assertTrue(result is ZteH188aParser.ActionResult.Error)
+        val loginHtml = "<html><input name=\"Frm_Password\"></html>"
+        assertEquals(
+            ZteH188aParser.ActionResult.SessionExpired,
+            ZteH188aParser.parseActionResult(loginHtml, strictWriteExpiry = true),
+        )
+    }
+
+    @Test
     fun sessionExpiryDetection_loginHtmlVersusData() {
         val loginHtml = "<html><input name=\"Frm_Password\"></html>"
         assertTrue(ZteH188aParser.isSessionExpiredResponse(loginHtml))
@@ -304,5 +384,26 @@ class ZteH188aParserTest {
         val json = """{"sess_token":"1"}"""
         assertTrue(ZteH188aParser.isSessionExpiredResponse(json))
         assertFalse(ZteH188aParser.isSessionExpiredResponse(""))
+    }
+
+    @Test
+    fun networkDiagnostics_routerProbeUsesHttpsPort443() {
+        val targets = NetworkDiagnostics.defaultTargets(" 192.168.1.1 ")
+        val routerTarget = targets.first()
+        assertEquals("الراوتر (HTTPS)", routerTarget.first)
+        assertEquals("192.168.1.1", routerTarget.second)
+        assertEquals(443, routerTarget.third)
+        assertTrue(targets.all { it.third == 443 })
+    }
+
+    @Test
+    fun pinHostMatch_scopesPinToConfiguredHostAndAllowsLegacyBlank() {
+        assertTrue(SecureCredentialsStore.isPinHostMatch("192.168.1.1", "192.168.1.1"))
+        assertTrue(SecureCredentialsStore.isPinHostMatch("192.168.1.1 ", " 192.168.1.1"))
+        assertTrue(SecureCredentialsStore.isPinHostMatch("Router.Local", "router.local"))
+        assertFalse(SecureCredentialsStore.isPinHostMatch("192.168.1.1", "192.168.1.254"))
+        // Legacy pre-scoping pins have no saved host yet.
+        assertTrue(SecureCredentialsStore.isPinHostMatch(null, "192.168.1.1"))
+        assertTrue(SecureCredentialsStore.isPinHostMatch("", "192.168.1.1"))
     }
 }

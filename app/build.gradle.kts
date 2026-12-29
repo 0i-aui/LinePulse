@@ -26,7 +26,8 @@ android {
         create("releaseConfig") {
             val keystoreB64 = System.getenv("KEYSTORE_BASE64")
             if (!keystoreB64.isNullOrBlank()) {
-                val keystoreFile = file("${project.buildDir}/release.keystore")
+                val keystoreFile = layout.buildDirectory.file("release.keystore").get().asFile
+                keystoreFile.parentFile?.mkdirs()
                 keystoreFile.writeBytes(Base64.getDecoder().decode(keystoreB64))
                 storeFile = keystoreFile
                 storePassword = System.getenv("KEYSTORE_PASSWORD")

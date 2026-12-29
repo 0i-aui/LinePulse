@@ -19,5 +19,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "Router H188A"
+rootProject.name = "LinePulse"
 include(":app")

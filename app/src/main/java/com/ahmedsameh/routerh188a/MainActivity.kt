@@ -46,7 +46,7 @@ class MainActivity : ComponentActivity() {
             LifecycleEventObserver { _, event ->
                 when (event) {
                     Lifecycle.Event.ON_START -> viewModel.onAppForeground()
-                    Lifecycle.Event.ON_STOP -> viewModel.onAppBackground()
+                    Lifecycle.Event.ON_STOP -> viewModel.onAppBackground(isChangingConfigurations)
                     else -> Unit
                 }
             },
