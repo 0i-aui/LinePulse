@@ -1,7 +1,6 @@
 package com.ahmedsameh.routerh188a.ui.tabs
 
 import android.content.Intent
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -18,35 +17,26 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material.icons.rounded.SignalCellularAlt
-import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material.icons.rounded.WifiTethering
 import androidx.compose.material3.Button
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -68,8 +58,6 @@ import com.ahmedsameh.routerh188a.ui.components.ElevatedSectionCard
 import com.ahmedsameh.routerh188a.ui.components.LtrTextField
 import com.ahmedsameh.routerh188a.ui.components.StatusPill
 import com.ahmedsameh.routerh188a.ui.components.copySensitiveToClipboard
-import kotlin.math.abs
-import kotlin.math.roundToInt
 
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -78,6 +66,7 @@ fun WifiTab(
     snapshot: RouterSnapshot?,
     listState: LazyListState,
     isBusy: Boolean,
+    writesEnabled: Boolean = false,
     saveSuccessCount: Int,
     onCopiedMessage: (String) -> Unit,
     onSaveWifi: (WifiUpdate) -> Unit,
@@ -112,7 +101,7 @@ fun WifiTab(
     val ssid5gValid = !show5gSection || ssid5g.isBlank() || NetworkValidators.isValidSsid(ssid5g)
     val pass5gValid = password5g.isEmpty() || NetworkValidators.isValidWifiPassword(password5g)
 
-    val canSave = !isBusy && snapshot != null && ssidValid && passValid && ssid5gValid && pass5gValid
+    val canSave = writesEnabled && !isBusy && snapshot != null && ssidValid && passValid && ssid5gValid && pass5gValid
 
     LazyColumn(
         state = listState,
@@ -172,6 +161,7 @@ fun WifiTab(
                     Switch(
                         checked = wifiEnabled,
                         onCheckedChange = { wifiEnabled = it },
+                        enabled = writesEnabled && !isBusy,
                         modifier = Modifier.testTag("wifi_24g_switch"),
                     )
                 },
@@ -188,6 +178,7 @@ fun WifiTab(
                     value = ssid,
                     onValueChange = { ssid = it },
                     label = "اسم الشبكة (SSID)",
+                    enabled = writesEnabled && !isBusy,
                     isError = !ssidValid,
                     supportingText = if (!ssidValid) {
                         "يجب أن يكون بين 1 و32 بايت UTF-8 (الحالي: $ssidBytes)"
@@ -205,6 +196,7 @@ fun WifiTab(
                     value = newPassword,
                     onValueChange = { newPassword = it },
                     label = "كلمة سر جديدة (اختياري)",
+                    enabled = writesEnabled && !isBusy,
                     isError = !passValid,
                     supportingText = if (!passValid) {
                         "يجب أن تكون بين 8 و63 حرفًا (الحالي: ${newPassword.length})"
@@ -257,7 +249,7 @@ fun WifiTab(
                                 if (newPassword.isNotEmpty()) "تم نسخ بيانات الواي فاي بصيغة QR (كمحتوى حساس)" else "تم نسخ اسم الشبكة",
                             )
                         },
-                        enabled = ssid.isNotBlank(),
+                        enabled = ssid.isNotBlank() && ssid != RouterSnapshot.ABSENT_VALUE && passValid,
                         modifier = Modifier
                             .weight(1f)
                             .testTag("copy_wifi_qr_button"),
@@ -284,7 +276,7 @@ fun WifiTab(
                                 onCopiedMessage("لا يوجد تطبيق متاح لمشاركة البيانات.")
                             }
                         },
-                        enabled = ssid.isNotBlank(),
+                        enabled = ssid.isNotBlank() && ssid != RouterSnapshot.ABSENT_VALUE && passValid,
                         modifier = Modifier
                             .weight(1f)
                             .testTag("share_wifi_button"),
@@ -307,6 +299,7 @@ fun WifiTab(
                         Switch(
                             checked = enabled5g,
                             onCheckedChange = { enabled5g = it },
+                            enabled = writesEnabled && !isBusy,
                             modifier = Modifier.testTag("wifi_5g_switch"),
                         )
                     },
@@ -319,54 +312,52 @@ fun WifiTab(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
 
-                    AnimatedVisibility(visible = enabled5g) {
-                        Column {
-                            Spacer(Modifier.height(12.dp))
-                            LtrTextField(
-                                value = ssid5g,
-                                onValueChange = { ssid5g = it },
-                                label = "اسم شبكة 5 GHz",
-                                isError = !ssid5gValid,
-                                supportingText = if (!ssid5gValid) {
-                                    "يجب أن يكون بين 1 و32 بايت UTF-8 (الحالي: $ssid5gBytes)"
-                                } else {
-                                    "$ssid5gBytes / 32 بايت"
-                                },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("wifi_5g_ssid_input"),
-                            )
-                            Spacer(Modifier.height(8.dp))
-                            LtrTextField(
-                                value = password5g,
-                                onValueChange = { password5g = it },
-                                label = "كلمة سر 5 GHz (اختياري)",
-                                isError = !pass5gValid,
-                                supportingText = if (!pass5gValid) {
-                                    "يجب أن تكون بين 8 و63 حرفًا (الحالي: ${password5g.length})"
-                                } else null,
-                                visualTransformation = if (showPassword5g) {
-                                    VisualTransformation.None
-                                } else {
-                                    PasswordVisualTransformation()
-                                },
-                                trailingIcon = {
-                                    IconButton(onClick = { showPassword5g = !showPassword5g }) {
-                                        Icon(
-                                            imageVector = if (showPassword5g) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                            contentDescription = if (showPassword5g) "إخفاء كلمة السر" else "إظهار كلمة السر",
-                                        )
-                                    }
-                                },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("wifi_5g_password_input"),
-                            )
-                        }
-                    }
+                    Spacer(Modifier.height(12.dp))
+                    LtrTextField(
+                        value = ssid5g,
+                        onValueChange = { ssid5g = it },
+                        label = "اسم شبكة 5 GHz",
+                        enabled = writesEnabled && !isBusy,
+                        isError = !ssid5gValid,
+                        supportingText = if (!ssid5gValid) {
+                            "يجب أن يكون بين 1 و32 بايت UTF-8 (الحالي: $ssid5gBytes)"
+                        } else {
+                            "$ssid5gBytes / 32 بايت"
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("wifi_5g_ssid_input"),
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    LtrTextField(
+                        value = password5g,
+                        onValueChange = { password5g = it },
+                        label = "كلمة سر 5 GHz (اختياري)",
+                        enabled = writesEnabled && !isBusy,
+                        isError = !pass5gValid,
+                        supportingText = if (!pass5gValid) {
+                            "يجب أن تكون بين 8 و63 حرفًا (الحالي: ${password5g.length})"
+                        } else null,
+                        visualTransformation = if (showPassword5g) {
+                            VisualTransformation.None
+                        } else {
+                            PasswordVisualTransformation()
+                        },
+                        trailingIcon = {
+                            IconButton(onClick = { showPassword5g = !showPassword5g }) {
+                                Icon(
+                                    imageVector = if (showPassword5g) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                    contentDescription = if (showPassword5g) "إخفاء كلمة السر" else "إظهار كلمة السر",
+                                )
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("wifi_5g_password_input"),
+                    )
                 }
             }
-        } else if (snapshot != null && wifi?.viewName5g == null && !snapshot.sectionErrors.containsKey("wifi")) {
+        } else if (snapshot != null && wifi?.viewName5g == null && !snapshot.sectionErrors.containsKey("wifi") && !snapshot.sectionErrors.containsKey("wifi_status")) {
             item(key = "wifi_5g_unavailable") {
                 AlertBanner(
                     icon = Icons.Rounded.Info,
@@ -411,7 +402,10 @@ fun WifiTab(
             ) {
                 Icon(Icons.Rounded.Save, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
-                Text("حفظ إعدادات الواي فاي", fontWeight = FontWeight.Bold)
+                Text(
+                    if (writesEnabled) "حفظ إعدادات الواي فاي" else "حفظ إعدادات الواي فاي (معطّل في البيتا)",
+                    fontWeight = FontWeight.Bold,
+                )
             }
         }
     }

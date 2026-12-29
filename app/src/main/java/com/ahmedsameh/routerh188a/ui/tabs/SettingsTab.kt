@@ -2,7 +2,6 @@ package com.ahmedsameh.routerh188a.ui.tabs
 
 import android.content.Intent
 import android.net.Uri
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -81,6 +80,7 @@ fun SettingsTab(
     connectionSettings: RouterConnectionSettings,
     listState: LazyListState,
     isBusy: Boolean,
+    writesEnabled: Boolean = false,
     testResultMessage: String?,
     testResultIsSuccess: Boolean?,
     onMessage: (String) -> Unit,
@@ -406,7 +406,7 @@ fun SettingsTab(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                         Text(
                             text = "قفل الإجراءات الحساسة",
                             style = MaterialTheme.typography.bodyMedium,
@@ -432,7 +432,7 @@ fun SettingsTab(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                         Text(
                             text = "حماية الشاشة (FLAG_SECURE)",
                             style = MaterialTheme.typography.bodyMedium,
@@ -463,7 +463,7 @@ fun SettingsTab(
             ) {
                 Button(
                     onClick = onRebootClick,
-                    enabled = !isBusy,
+                    enabled = writesEnabled && !isBusy,
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -472,7 +472,10 @@ fun SettingsTab(
                 ) {
                     Icon(Icons.Rounded.PowerSettingsNew, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("إعادة تشغيل الراوتر", fontWeight = FontWeight.Bold)
+                    Text(
+                        if (writesEnabled) "إعادة تشغيل الراوتر" else "إعادة تشغيل الراوتر (معطّلة في البيتا)",
+                        fontWeight = FontWeight.Bold,
+                    )
                 }
                 if (canLogout) {
                     Spacer(Modifier.height(10.dp))
@@ -509,7 +512,7 @@ fun SettingsTab(
                 Spacer(Modifier.height(10.dp))
                 OutlinedButton(
                     onClick = {
-                        val targetIp = gatewayIp.trim().takeIf { NetworkValidators.isValidIpv4(it) }
+                        val targetIp = gatewayIp.trim().takeIf { NetworkValidators.isPrivateLanIpv4(it) }
                             ?: RouterConnectionSettings.DEFAULT_GATEWAY_IP
                         val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://$targetIp"))
                         runCatching {
@@ -536,9 +539,18 @@ fun SettingsTab(
                 title = "حول التطبيق",
                 icon = Icons.Rounded.Info,
             ) {
-                InfoRow("الإصدار", BuildConfig.VERSION_NAME, ltrValue = true)
+                InfoRow("الإصدار", "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})", ltrValue = true)
+                InfoRow("الوضع", if (writesEnabled) "كتابة مفعّلة" else "قراءة فقط (Beta)")
                 InfoRow("الجهاز المستهدف", "Vodafone ZTE ZXHN H188A", ltrValue = true)
                 InfoRow("الفيرموير (من الراوتر)", routerFirmware ?: "--", ltrValue = true)
+                InfoRow(
+                    "حالة التوافق",
+                    when {
+                        routerFirmware == null || routerFirmware == "--" -> "لم يُقرأ بعد"
+                        routerFirmware.contains("V2.1.1P9N3_VDF") -> "متوافق (مع فحص الهاردوير)"
+                        else -> "غير مدعوم"
+                    },
+                )
             }
         }
     }

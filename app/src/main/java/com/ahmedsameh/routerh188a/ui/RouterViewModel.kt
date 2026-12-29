@@ -50,6 +50,7 @@ data class RouterUiState(
     val pingResults: List<PingTargetResult> = emptyList(),
     val isPinging: Boolean = false,
     val wifiSaveCount: Int = 0,
+    val writesEnabled: Boolean = false,
 )
 
 class RouterViewModel(application: Application) : AndroidViewModel(application) {
@@ -91,10 +92,11 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun onAppBackground() {
+    fun onAppBackground(isChangingConfigurations: Boolean = false) {
         isForeground = false
         autoRefreshJob?.cancel()
         autoRefreshJob = null
+        if (isChangingConfigurations) return
         // Drop the router session when the app leaves the foreground so a
         // captured session token is not left live in memory.
         val client = activeClient
@@ -341,12 +343,14 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
         username: String,
         newPassword: String?,
     ) {
+        val previousGateway = _uiState.value.connectionSettings.gatewayIp.trim()
         val savedOk = credentialsStore.saveSettings(
             gatewayIp = gatewayIp,
             username = username,
             newPassword = newPassword,
         )
         val updatedSettings = credentialsStore.loadSettings()
+        val gatewayChanged = !previousGateway.equals(updatedSettings.gatewayIp.trim(), ignoreCase = true)
         rebuildClient(updatedSettings)
         _uiState.update {
             it.copy(
@@ -360,6 +364,8 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
             postMessage("تم حفظ الإعدادات، لكن تعذر تشفير كلمة السر في Keystore.")
         } else if (_uiState.value.configurationError != null) {
             postMessage(_uiState.value.configurationError!!)
+        } else if (gatewayChanged) {
+            postMessage("تم حفظ عنوان البوابة الجديد وتحديث تثبيت الشهادة لهذا العنوان.")
         } else {
             postMessage("تم حفظ الإعدادات وتحديث الاتصال.")
         }
@@ -380,14 +386,17 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
                 if (!isOnLocalNetwork.value) {
                     throw IllegalStateException("الهاتف غير متصل بالواي فاي المحلي. اتصل بشبكة الراوتر أولًا.")
                 }
+                val draftHost = gatewayIp.trim()
                 val effectivePassword = typedPassword?.takeIf { it.isNotEmpty() }
-                    ?: credentialsStore.loadPassword()
+                    ?: credentialsStore.loadPasswordOrThrow()
                 ZteH188aClient(
-                    gatewayIp = gatewayIp,
+                    gatewayIp = draftHost,
                     username = username,
                     passwordProvider = { effectivePassword },
-                    pinProvider = { credentialsStore.loadCertificatePin() },
-                    pinSaver = { credentialsStore.saveCertificatePin(it) },
+                    // Read existing pin for this host (if any), but never overwrite
+                    // the saved router pin from an unsaved draft connection test.
+                    pinProvider = { credentialsStore.loadCertificatePin(draftHost) },
+                    pinSaver = {},
                 ).testConnection()
             } catch (e: CancellationException) {
                 throw e
@@ -400,7 +409,7 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
                     _uiState.update {
                         it.copy(
                             isBusy = false,
-                            testResultMessage = "نجح الاتصال: ${st.model} (${st.firmware}) • وقت التشغيل ${st.uptime}",
+                            testResultMessage = "نجح الاتصال: ${st.firmware} • وقت التشغيل ${st.uptime}",
                             testResultIsSuccess = true,
                         )
                     }
@@ -463,23 +472,31 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun rebuildClient(settings: RouterConnectionSettings) {
+        val host = settings.gatewayIp.trim()
         try {
-            activeClient = ZteH188aClient(
-                gatewayIp = settings.gatewayIp,
+            val client = ZteH188aClient(
+                gatewayIp = host,
                 username = settings.username,
                 // Lazy: the stored password is decrypted only when a login
                 // actually happens (on IO), never at client construction.
-                passwordProvider = { credentialsStore.loadPassword() },
-                pinProvider = { credentialsStore.loadCertificatePin() },
-                pinSaver = { credentialsStore.saveCertificatePin(it) },
+                passwordProvider = { credentialsStore.loadPasswordOrThrow() },
+                pinProvider = { credentialsStore.loadCertificatePin(host) },
+                pinSaver = { credentialsStore.saveCertificatePin(it, host) },
             )
-            _uiState.update { it.copy(configurationError = null) }
+            activeClient = client
+            _uiState.update {
+                it.copy(
+                    configurationError = null,
+                    writesEnabled = client.writesEnabled,
+                )
+            }
         } catch (e: IllegalArgumentException) {
             activeClient = null
             _uiState.update {
                 it.copy(
                     configurationError = e.message ?: "عنوان البوابة غير مدعوم.",
                     loadError = e.message ?: "عنوان البوابة غير مدعوم.",
+                    writesEnabled = false,
                 )
             }
         }

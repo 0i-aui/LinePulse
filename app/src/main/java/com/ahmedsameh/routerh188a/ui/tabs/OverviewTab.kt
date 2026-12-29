@@ -21,32 +21,27 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
-import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DataUsage
 import androidx.compose.material.icons.rounded.Devices
-import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Router
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SignalCellularAlt
 import androidx.compose.material.icons.rounded.Speed
-import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
@@ -65,6 +60,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.ahmedsameh.routerh188a.data.RouterSnapshot
+import com.ahmedsameh.routerh188a.data.ZteH188aParser
 import com.ahmedsameh.routerh188a.ui.JetBrainsMonoFontFamily
 import com.ahmedsameh.routerh188a.ui.LocalRouterColors
 import com.ahmedsameh.routerh188a.ui.components.AlertBanner
@@ -83,6 +79,7 @@ fun OverviewTab(
     loadError: String?,
     hideSensitiveInfo: Boolean,
     showMobileDataWarning: Boolean,
+    writesEnabled: Boolean = false,
     onCopiedMessage: (String) -> Unit,
     onRetry: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -193,14 +190,15 @@ fun OverviewTab(
 
         val data = snapshot ?: return@LazyColumn
 
-        if (snapshot?.sectionErrors?.isNotEmpty() == true) {
+        if (data.sectionErrors.isNotEmpty()) {
             item(key = "partial_errors") {
-                val labels = snapshot.sectionErrors.keys.joinToString("، ") { key ->
+                val labels = data.sectionErrors.keys.joinToString("، ") { key ->
                     when (key) {
                         "status" -> "حالة الجهاز"
-                        "wan" -> "بيانات WAN"
+                        "wan", "wanConfig" -> "بيانات WAN"
                         "dsl" -> "خط DSL"
-                        "wifi" -> "الواي فاي"
+                        "wifi", "wifi_status" -> "حالة الواي فاي"
+                        "wifi_radio" -> "راديو الواي فاي"
                         "devices" -> "الأجهزة"
                         "dns" -> "DNS"
                         "mac_filter" -> "قائمة الحظر"
@@ -222,6 +220,7 @@ fun OverviewTab(
             RouterHeroCard(
                 snapshot = data,
                 hideSensitiveInfo = hideSensitiveInfo,
+                isStale = loadError != null,
                 onCopyWanIp = {
                     copySensitiveToClipboard(context, "WAN IP", data.status.wanIp)
                     onCopiedMessage("تم نسخ WAN IP (كمحتوى حساس)")
@@ -237,9 +236,10 @@ fun OverviewTab(
             ) {
                 QuickActionTile(
                     icon = Icons.Rounded.PowerSettingsNew,
-                    label = "إعادة تشغيل",
+                    label = if (writesEnabled) "إعادة تشغيل" else "إعادة التشغيل (بيتا)",
                     tint = MaterialTheme.colorScheme.primary,
                     containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                    enabled = writesEnabled,
                     onClick = onRebootClick,
                     modifier = Modifier
                         .weight(1f)
@@ -270,6 +270,7 @@ fun OverviewTab(
                     maxMbps = data.dsl.maxDownstreamMbps,
                     accentColor = MaterialTheme.colorScheme.primary,
                     icon = Icons.Rounded.ArrowDownward,
+                    hasValue = data.dsl.hasDownstreamRate,
                     modifier = Modifier.weight(1f),
                 )
                 SpeedGaugeCard(
@@ -278,6 +279,7 @@ fun OverviewTab(
                     maxMbps = data.dsl.maxUpstreamMbps,
                     accentColor = MaterialTheme.colorScheme.secondary,
                     icon = Icons.Rounded.ArrowUpward,
+                    hasValue = data.dsl.hasUpstreamRate,
                     modifier = Modifier.weight(1f),
                 )
             }
@@ -297,14 +299,51 @@ fun OverviewTab(
                     )
                 },
             ) {
+                val absent = RouterSnapshot.ABSENT_VALUE
                 InfoRow("حالة الخط", data.dsl.lineStatus, ltrValue = true)
-                InfoRow("سرعة التنزيل الحالية", "${data.dsl.downstreamMbps} Mb/s", ltrValue = true)
-                InfoRow("سرعة الرفع الحالية", "${data.dsl.upstreamMbps} Mb/s", ltrValue = true)
-                InfoRow("السرعة القصوى (تنزيل/رفع)", "${data.dsl.maxDownstreamMbps} / ${data.dsl.maxUpstreamMbps} Mb/s", ltrValue = true)
-                InfoRow("SNR التنزيل", "${data.dsl.noiseMarginDb} dB", ltrValue = true)
-                InfoRow("SNR الرفع", "${data.dsl.upstreamNoiseMarginDb} dB", ltrValue = true)
-                InfoRow("التوهين (تنزيل/رفع)", "${data.dsl.attenuationDb} / ${data.dsl.upstreamAttenuationDb} dB", ltrValue = true)
-                InfoRow("أخطاء CRC", data.dsl.crcErrors.toString(), ltrValue = true)
+                InfoRow(
+                    "سرعة التنزيل الحالية",
+                    if (data.dsl.hasDownstreamRate) "${data.dsl.downstreamMbps} Mb/s" else absent,
+                    ltrValue = true,
+                )
+                InfoRow(
+                    "سرعة الرفع الحالية",
+                    if (data.dsl.hasUpstreamRate) "${data.dsl.upstreamMbps} Mb/s" else absent,
+                    ltrValue = true,
+                )
+                InfoRow(
+                    "السرعة القصوى (تنزيل/رفع)",
+                    "${if (data.dsl.hasMaxDownstreamRate) data.dsl.maxDownstreamMbps else absent} / ${if (data.dsl.hasMaxUpstreamRate) data.dsl.maxUpstreamMbps else absent} Mb/s",
+                    ltrValue = true,
+                )
+                InfoRow(
+                    "SNR التنزيل",
+                    if (data.dsl.hasNoiseMargin) "${data.dsl.noiseMarginDb} dB" else absent,
+                    ltrValue = true,
+                )
+                InfoRow(
+                    "SNR الرفع",
+                    if (data.dsl.hasUpstreamNoiseMargin) "${data.dsl.upstreamNoiseMarginDb} dB" else absent,
+                    ltrValue = true,
+                )
+                InfoRow(
+                    "التوهين (تنزيل/رفع)",
+                    "${if (data.dsl.hasAttenuation) data.dsl.attenuationDb else absent} / ${if (data.dsl.hasUpstreamAttenuation) data.dsl.upstreamAttenuationDb else absent} dB",
+                    ltrValue = true,
+                )
+                InfoRow(
+                    "أخطاء CRC",
+                    if (data.dsl.hasCrcErrors) data.dsl.crcErrors.toString() else absent,
+                    ltrValue = true,
+                )
+                data.dsl.scalingNote?.let { note ->
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = "تنبيه وحدة القياس: $note",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ext.warning,
+                    )
+                }
             }
         }
 
@@ -314,6 +353,7 @@ fun OverviewTab(
                 title = "ملخص الشبكة",
                 icon = Icons.Rounded.DataUsage,
             ) {
+                val ssid24Display = if (hideSensitiveInfo) ZteH188aParser.maskSsid(data.wifi.ssid) else data.wifi.ssid
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -321,7 +361,7 @@ fun OverviewTab(
                     MiniSummaryTile(
                         icon = Icons.Rounded.Wifi,
                         label = "واي فاي 2.4G",
-                        value = data.wifi.ssid,
+                        value = ssid24Display,
                         onClick = onOpenWifi,
                         modifier = Modifier.weight(1f),
                     )
@@ -335,13 +375,15 @@ fun OverviewTab(
                 }
                 Spacer(Modifier.height(10.dp))
                 data.wifi.ssid5g?.let { ssid5 ->
+                    val ssid5Display = if (hideSensitiveInfo) ZteH188aParser.maskSsid(ssid5) else ssid5
                     InfoRow(
                         "شبكة 5 GHz",
-                        if (data.wifi.enabled5g) ssid5 else "$ssid5 (معطلة)",
+                        if (data.wifi.enabled5g) ssid5Display else "$ssid5Display (معطلة)",
                         ltrValue = true,
                     )
                 }
                 InfoRow("DNS الأساسي", data.primaryDns, ltrValue = true)
+                InfoRow("DNS الاحتياطي", data.secondaryDns, ltrValue = true)
             }
         }
 
@@ -351,10 +393,10 @@ fun OverviewTab(
                 title = "معلومات الجهاز",
                 icon = Icons.Rounded.Router,
             ) {
-                InfoRow("الموديل", data.status.model, ltrValue = true)
+                InfoRow("الموديل (من الراوتر)", data.status.model, ltrValue = true)
                 InfoRow("الفيرموير", data.status.firmware, ltrValue = true)
                 InfoRow("حالة الخط", data.dsl.lineStatus, ltrValue = true)
-                InfoRow("السيريال", data.status.serialNumber, ltrValue = true)
+                InfoRow("السيريال (مموّه)", data.status.serialNumber, ltrValue = true)
             }
         }
     }
@@ -364,6 +406,7 @@ fun OverviewTab(
 private fun RouterHeroCard(
     snapshot: RouterSnapshot,
     hideSensitiveInfo: Boolean,
+    isStale: Boolean,
     onCopyWanIp: () -> Unit,
 ) {
     val ext = LocalRouterColors.current
@@ -400,10 +443,10 @@ private fun RouterHeroCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 StatusPill(
-                    text = "متصل بالراوتر",
+                    text = if (isStale) "آخر قراءة (قد تكون قديمة)" else "متصل بالراوتر",
                     containerColor = Color.White.copy(alpha = 0.12f),
                     contentColor = Color.White,
-                    dotColor = ext.onlineDot,
+                    dotColor = if (isStale) ext.warning else ext.onlineDot,
                 )
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -449,7 +492,8 @@ private fun RouterHeroCard(
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = snapshot.status.model,
+                        text = snapshot.status.model.takeUnless { it == RouterSnapshot.ABSENT_VALUE }
+                            ?: "Router H188A",
                         style = MaterialTheme.typography.titleLarge,
                         color = Color.White,
                         fontWeight = FontWeight.Bold,

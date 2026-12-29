@@ -60,11 +60,32 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: ./gradlew assembleRelease --console=plain
 
-      - name: Verify APK signature
+      - name: Verify APK signature and internal version
         run: |
           apk=$(ls app/build/outputs/apk/release/*.apk | head -n1)
-          signer=$(find "$ANDROID_SDK_ROOT/build-tools" -name apksigner | sort -V | tail -n1)
+          signer=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n1)
           "$signer" verify --verbose --print-certs "$apk"
+          aapt2=$(find "$ANDROID_HOME/build-tools" -name aapt2 | sort -V | tail -n1)
+          badging=$("$aapt2" dump badging "$apk" | head -n1)
+          echo "$badging"
+          ver_name=$(echo "$badging" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p")
+          ver_code=$(echo "$badging" | sed -n "s/.*versionCode='\([^']*\)'.*/\1/p")
+          if [ -z "$ver_name" ] || [ -z "$ver_code" ]; then
+            echo "::error::Failed to read versionName/versionCode from $apk"
+            exit 1
+          fi
+          echo "Verified APK versionName=$ver_name versionCode=$ver_code"
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            expected="${GITHUB_REF_NAME#v}"
+            if [ "$ver_name" != "$expected" ]; then
+              echo "::error::Tag version ($expected) does not match APK versionName ($ver_name)."
+              exit 1
+            fi
+          fi
+
+      - name: Cleanup decoded keystore
+        if: always()
+        run: rm -f app/build/release.keystore
 
       - name: Upload release APK artifact
         uses: actions/upload-artifact@v4

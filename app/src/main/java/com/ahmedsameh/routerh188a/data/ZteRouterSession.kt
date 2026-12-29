@@ -134,7 +134,7 @@ class ZteRouterSession(
             "action" to "login",
         )
         val body = httpPost("/?_type=loginData&_tag=login_entry", params, checkHeader = null)
-        val resp = parseLoginJsonOrThrow(body, "تعذر قراء رد تسجيل الدخول من الراوتر.")
+        val resp = parseLoginJsonOrThrow(body, "تعذر قراءة رد تسجيل الدخول من الراوتر.")
 
         val lockingTime = resp["lockingTime"]?.toIntOrNull() ?: 0
         if (lockingTime > 0) {
@@ -190,15 +190,33 @@ class ZteRouterSession(
     suspend fun fetchSection(viewTag: String, dataTag: String): String = withContext(Dispatchers.IO) {
         ensureLoggedIn()
         val generationAtStart = loginGeneration
-        fetchViewToken(viewTag)
+        val viewPage = fetchViewPage(viewTag)
+        if (ZteH188aParser.isSessionExpiredResponse(viewPage, expectXmlParams = false)) {
+            reloginOnceIfGenerationUnchanged(generationAtStart)
+            val retryViewPage = fetchViewPage(viewTag)
+            if (ZteH188aParser.isSessionExpiredResponse(retryViewPage, expectXmlParams = false)) {
+                throw IOException("انتهت جلسة الراوتر وتعذر استعادتها. أعد فتح التطبيق وحاول مجددًا.")
+            }
+            val retryBody = httpGet(menuDataPath(dataTag))
+            if (ZteH188aParser.isSessionExpiredResponse(retryBody, expectXmlParams = true)) {
+                throw IOException("انتهت جلسة الراوتر وتعذر استعادتها. أعد فتح التطبيق وحاول مجددًا.")
+            }
+            if (retryBody.isBlank()) {
+                throw IOException("أعاد الراوتر استجابة فارغة غير متوقعة.")
+            }
+            return@withContext retryBody
+        }
         var body = httpGet(menuDataPath(dataTag))
         if (ZteH188aParser.isSessionExpiredResponse(body, expectXmlParams = true)) {
             reloginOnceIfGenerationUnchanged(generationAtStart)
-            fetchViewToken(viewTag)
+            fetchViewPage(viewTag)
             body = httpGet(menuDataPath(dataTag))
             if (ZteH188aParser.isSessionExpiredResponse(body, expectXmlParams = true)) {
                 throw IOException("انتهت جلسة الراوتر وتعذر استعادتها. أعد فتح التطبيق وحاول مجددًا.")
             }
+        }
+        if (body.isBlank()) {
+            throw IOException("أعاد الراوتر استجابة فارغة غير متوقعة.")
         }
         body
     }
@@ -212,7 +230,7 @@ class ZteRouterSession(
         viewTag: String,
         dataTag: String,
         params: LinkedHashMap<String, String>,
-        resendOnExpired: Boolean = true,
+        resendOnExpired: Boolean = false,
     ): String = withContext(Dispatchers.IO) {
         ensureLoggedIn()
         val generationAtStart = loginGeneration
@@ -224,13 +242,14 @@ class ZteRouterSession(
                 ?: throw IOException("تعذر قراءة رمز الجلسة من صفحة الراوتر ($viewTag).")
             val bodyParams = LinkedHashMap(params)
             val encoded = encodeForm(bodyParams)
-            val finalBody = if (encoded.isEmpty()) "_sessionTOKEN=$token" else "$encoded&_sessionTOKEN=$token"
+            val encodedToken = URLEncoder.encode(token, "UTF-8")
+            val finalBody = if (encoded.isEmpty()) "_sessionTOKEN=$encodedToken" else "$encoded&_sessionTOKEN=$encodedToken"
             val response = httpPostRaw(
                 path = menuDataPath(dataTag, withTimestamp = false),
                 body = finalBody,
                 checkHeader = computeCheckHeader(finalBody),
             )
-            when (val result = ZteH188aParser.parseActionResult(response)) {
+            when (val result = ZteH188aParser.parseActionResult(response, strictWriteExpiry = true)) {
                 is ZteH188aParser.ActionResult.Success -> outcome = response
                 is ZteH188aParser.ActionResult.Error -> throw IOException(result.message)
                 is ZteH188aParser.ActionResult.SessionExpired -> {
@@ -239,7 +258,7 @@ class ZteRouterSession(
                     }
                     // The router explicitly refused this attempt as expired,
                     // so nothing was applied; one resend after fresh login
-                    // + view is the captured browser behavior, not blind.
+                    // + view is allowed only when the caller opts in.
                     reloginOnceIfGenerationUnchanged(generationAtStart)
                 }
             }
@@ -248,7 +267,10 @@ class ZteRouterSession(
     }
 
     suspend fun logout() = withContext(Dispatchers.IO) {
-        if (!loggedIn && cookies.isEmpty()) return@withContext
+        if (!loggedIn && cookies.isEmpty()) {
+            rsaPublicKey = null
+            return@withContext
+        }
         try {
             val token = lastSessToken
             val params = linkedMapOf("IF_LogOff" to "1")
@@ -262,6 +284,7 @@ class ZteRouterSession(
             loggedIn = false
             cookies.clear()
             lastSessToken = null
+            rsaPublicKey = null
         }
     }
 
@@ -270,20 +293,18 @@ class ZteRouterSession(
         return "/?_type=menuData&_tag=$dataTag$ts"
     }
 
-    private fun fetchViewToken(viewTag: String): String? {
-        val page = httpGet("/?_type=menuView&_tag=$viewTag")
-        return ZteH188aParser.extractSessionTmpToken(page)
-    }
+    private fun fetchViewPage(viewTag: String): String =
+        httpGet("/?_type=menuView&_tag=$viewTag")
 
-    private fun reloginOnceIfGenerationUnchanged(generationAtStart: Long) {
-        authMutex.tryLock()
-        try {
+    private fun fetchViewToken(viewTag: String): String? =
+        ZteH188aParser.extractSessionTmpToken(fetchViewPage(viewTag))
+
+    private suspend fun reloginOnceIfGenerationUnchanged(generationAtStart: Long) {
+        authMutex.withLock {
             if (loginGeneration == generationAtStart) {
                 loggedIn = false
                 loginLocked()
             }
-        } finally {
-            if (authMutex.isLocked) authMutex.unlock()
         }
     }
 
@@ -368,11 +389,12 @@ class ZteRouterSession(
         for ((name, values) in fields) {
             if (name == null || !name.equals("Set-Cookie", ignoreCase = true)) continue
             for (rawCookie in values.orEmpty()) {
-                val pair = rawCookie.substringBefore(";").split("=", limit = 2)
+                val segments = rawCookie.split(";")
+                val pair = segments[0].split("=", limit = 2)
                 if (pair.size != 2) continue
                 val cookieName = pair[0].trim()
                 val value = pair[1].trim()
-                val expired = rawCookie.contains("Max-Age=0", ignoreCase = true) || value.isEmpty()
+                val expired = value.isEmpty() || isCookieExpired(segments.drop(1))
                 if (expired) {
                     cookies.remove(cookieName)
                 } else if (cookieName.isNotEmpty()) {
@@ -380,6 +402,27 @@ class ZteRouterSession(
                 }
             }
         }
+    }
+
+    private fun isCookieExpired(attributes: List<String>): Boolean {
+        for (attr in attributes) {
+            val kv = attr.split("=", limit = 2)
+            val attrName = kv[0].trim()
+            val attrValue = kv.getOrElse(1) { "" }.trim()
+            if (attrName.equals("Max-Age", ignoreCase = true)) {
+                val maxAge = attrValue.toLongOrNull()
+                if (maxAge != null && maxAge <= 0L) return true
+            } else if (attrName.equals("Expires", ignoreCase = true) && attrValue.isNotEmpty()) {
+                val expiresAt = runCatching {
+                    java.time.ZonedDateTime.parse(attrValue, java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME)
+                        .toInstant()
+                }.getOrNull()
+                if (expiresAt != null && !expiresAt.isAfter(java.time.Instant.now())) {
+                    return true
+                }
+            }
+        }
+        return false
     }
 
     private fun execute(conn: HttpURLConnection, isPost: Boolean, redirectDepth: Int): String {
@@ -413,6 +456,9 @@ class ZteRouterSession(
 
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             val body = stream?.use { readBoundedUtf8(it, MAX_RESPONSE_BYTES) }.orEmpty()
+            if (code == 401 || code == 403) {
+                throw IOException("رفض الراوتر الوصول أو انتهت صلاحية الجلسة (HTTP $code). أعد تسجيل الدخول.")
+            }
             if (code >= 400) {
                 throw IOException("استجابة خطأ من الراوتر (HTTP $code)")
             }

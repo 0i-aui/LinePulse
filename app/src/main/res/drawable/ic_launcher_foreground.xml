@@ -1,40 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Sleek router silhouette with crimson signal arcs centered within the 72dp adaptive safe zone. -->
-<vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="108dp"
-    android:height="108dp"
-    android:viewportWidth="108"
-    android:viewportHeight="108">
-    <!-- Outer Wi-Fi arc -->
-    <path
-        android:fillColor="@android:color/transparent"
-        android:strokeColor="#FF4D6D"
-        android:strokeWidth="4.5"
-        android:strokeLineCap="round"
-        android:pathData="M30,41 A30,30 0 0,1 78,41" />
-    <!-- Middle Wi-Fi arc -->
-    <path
-        android:fillColor="@android:color/transparent"
-        android:strokeColor="#FF8FA3"
-        android:strokeWidth="4.2"
-        android:strokeLineCap="round"
-        android:pathData="M38,49 A20,20 0 0,1 70,49" />
-    <!-- Inner Wi-Fi dot -->
-    <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M54,56m-3.5,0a3.5,3.5 0,1 1,7 0a3.5,3.5 0,1 1,-7 0" />
-    <!-- Router body rounded rectangle -->
-    <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M30,63 L78,63 A6,6 0 0,1 84,69 L84,75 A6,6 0 0,1 78,81 L30,81 A6,6 0 0,1 24,75 L24,69 A6,6 0 0,1 30,63 Z" />
-    <!-- Status LEDs -->
-    <path
-        android:fillColor="#10B981"
-        android:pathData="M36,72m-3,0a3,3 0,1 1,6 0a3,3 0,1 1,-6 0" />
-    <path
-        android:fillColor="#D90429"
-        android:pathData="M46,72m-3,0a3,3 0,1 1,6 0a3,3 0,1 1,-6 0" />
-    <path
-        android:fillColor="#141821"
-        android:pathData="M58,70 L74,70 A2,2 0 0,1 74,74 L58,74 A2,2 0 0,1 58,70 Z" />
-</vector>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item
+        android:width="66dp"
+        android:height="66dp"
+        android:drawable="@drawable/ic_launcher_art_1798574069546"
+        android:gravity="center" />
+</layer-list>

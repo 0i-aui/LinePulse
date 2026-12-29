@@ -51,6 +51,7 @@ class FakeRouterServerTest {
         val body: String,
         val contentType: String = "text/xml; charset=utf-8",
         val extraHeaders: Map<String, String> = emptyMap(),
+        val statusCode: Int = 200,
     )
 
     private val loginPosts = AtomicInteger(0)
@@ -61,14 +62,29 @@ class FakeRouterServerTest {
 
     @Volatile private var lockout = false
     @Volatile private var ignoreDnsWrites = false
+    @Volatile private var refuseClearingSecondaryDns = false
+    @Volatile private var dhcpInstId = "DEV.DHCP"
+    @Volatile private var dhcpServerEnable = "1"
+    @Volatile private var dhcpDnsSource = "1"
+    @Volatile private var returnBlankDsl = false
+    @Volatile private var returnUnexpectedPostHtml = false
+    @Volatile private var httpErrorStatusCode: Int? = null
     @Volatile private var softwareVer = "H188A V2.1.1P9N3_VDF"
     @Volatile private var expireFirstDataTag: String? = null
+    @Volatile private var expireFirstViewTag: String? = null
+    @Volatile private var sendClearingCookieOnDsl = false
+    @Volatile private var clearingCookieHeader = "sess=; Max-Age=0; Path=/"
+    @Volatile private var lastCookieHeaderAfterClear: String? = null
+    @Volatile private var sawDslRequestAfterClear = false
     private var expiredOnce = false
+    private var expiredViewOnce = false
 
     @Volatile private var dnsPrimary = "1.1.1.1"
     @Volatile private var dnsSecondary = "1.0.0.1"
 
     private val viewsOpened = mutableSetOf<String>()
+    private val requestSequence = java.util.Collections.synchronizedList(mutableListOf<String>())
+    private val dnsPosts = mutableListOf<Map<String, String>>()
 
     private val correctPassword = "synthetic-router-pass"
     private val preLoginToken = "111111"
@@ -177,7 +193,12 @@ class FakeRouterServerTest {
     private fun writeResponse(out: OutputStream, response: FakeResponse) {
         val bodyBytes = response.body.toByteArray(Charsets.UTF_8)
         val head = buildString {
-            append("HTTP/1.1 200 OK\r\n")
+            val reason = when (response.statusCode) {
+                401 -> "Unauthorized"
+                403 -> "Forbidden"
+                else -> "OK"
+            }
+            append("HTTP/1.1 ${response.statusCode} $reason\r\n")
             append("Content-Type: ${response.contentType}\r\n")
             append("Content-Length: ${bodyBytes.size}\r\n")
             response.extraHeaders.forEach { (k, v) -> append("$k: $v\r\n") }
@@ -222,15 +243,23 @@ class FakeRouterServerTest {
             URLDecoder.decode(kv[0], "UTF-8") to URLDecoder.decode(kv.getOrElse(1) { "" }, "UTF-8")
         }
 
-    private fun respond(body: String, contentType: String = "text/xml; charset=utf-8"): FakeResponse =
-        FakeResponse(body, contentType)
-
-    private fun respond(body: String, contentType: String, extraHeaders: Map<String, String>): FakeResponse =
-        FakeResponse(body, contentType, extraHeaders)
+    private fun respond(
+        body: String,
+        contentType: String = "text/xml; charset=utf-8",
+        extraHeaders: Map<String, String> = emptyMap(),
+    ): FakeResponse = FakeResponse(body, contentType, extraHeaders)
 
     private fun handle(req: FakeRequest): FakeResponse {
         totalRequests.incrementAndGet()
         return try {
+            val forcedStatus = httpErrorStatusCode
+            if (forcedStatus != null) {
+                return FakeResponse(
+                    body = "denied",
+                    contentType = "text/plain; charset=utf-8",
+                    statusCode = forcedStatus,
+                )
+            }
             val type = req.query["_type"]
             val tag = req.query["_tag"].orEmpty()
             val path = req.path
@@ -282,7 +311,16 @@ class FakeRouterServerTest {
                     respond(body)
                 }
                 type == "menuView" -> {
+                    if (tag == expireFirstViewTag && !expiredViewOnce) {
+                        expiredViewOnce = true
+                        requestSequence.add("menuView:$tag:EXPIRED")
+                        return respond(
+                            "<html><input name=\"Frm_Password\" type=\"password\"></html>",
+                            "text/html; charset=utf-8",
+                        )
+                    }
                     viewsOpened.add(tag)
+                    requestSequence.add("menuView:$tag")
                     val escaped = viewToken.map { "\\x%02x".format(it.code) }.joinToString("")
                     respond(
                         "<html><script>var _sessionTmpToken = \"$escaped\";</script></html>",
@@ -299,6 +337,11 @@ class FakeRouterServerTest {
     }
 
     private fun handleMenuDataGet(req: FakeRequest, tag: String): FakeResponse {
+        requestSequence.add("menuData:$tag")
+        if (sendClearingCookieOnDsl && tag == "wan_dsluser_config_lua.lua") {
+            sawDslRequestAfterClear = true
+            lastCookieHeaderAfterClear = req.headers["cookie"]
+        }
         if (tag == expireFirstDataTag && !expiredOnce) {
             expiredOnce = true
             viewsOpened.remove(tag)
@@ -306,6 +349,9 @@ class FakeRouterServerTest {
                 "<html><input name=\"Frm_Password\" type=\"password\"></html>",
                 "text/html; charset=utf-8",
             )
+        }
+        if (returnBlankDsl && tag == "dsl_interface_status_lua.lua") {
+            return respond("")
         }
         val body = when (tag) {
             "dsl_interface_status_lua.lua" -> fullInstance(
@@ -334,12 +380,17 @@ class FakeRouterServerTest {
                 "OBJ_DHCPHOSTINFO_ID.PhyPortName" to "wlan0",
             )
             "dhcp4s_dhcpbasiccfg_lua.lua" -> fullInstance(
-                "DEV.DHCP", "DNSServer1" to dnsPrimary, "DNSServer2" to dnsSecondary,
-                "DnsServerSource" to "1", "ServerEnable" to "1",
+                dhcpInstId, "DNSServer1" to dnsPrimary, "DNSServer2" to dnsSecondary,
+                "DnsServerSource" to dhcpDnsSource, "ServerEnable" to dhcpServerEnable,
             )
             else -> xml("IF_ERRORID" to "0", "IF_ERRORSTR" to "SUCC")
         }
-        return respond(body)
+        val extra = if (sendClearingCookieOnDsl && tag == "dsl_interface_status_lua.lua") {
+            mapOf("set-cookie" to clearingCookieHeader)
+        } else {
+            emptyMap()
+        }
+        return respond(body, extraHeaders = extra)
     }
 
     private fun handleMenuDataPost(req: FakeRequest, tag: String): FakeResponse {
@@ -347,10 +398,20 @@ class FakeRouterServerTest {
         val bodyText = req.body
         lastPostBody = bodyText
         lastCheckHeader = req.headers["check"]
-        if (tag == "dhcp4s_dhcpbasiccfg_lua.lua" && !ignoreDnsWrites) {
+        if (returnUnexpectedPostHtml) {
+            return respond("<html><body>Unexpected confirmation</body></html>", "text/html; charset=utf-8")
+        }
+        if (tag == "dhcp4s_dhcpbasiccfg_lua.lua") {
             val form = parseForm(bodyText)
-            form["DNSServer1"]?.takeIf { it.isNotEmpty() }?.let { dnsPrimary = it }
-            form["DNSServer2"]?.let { dnsSecondary = it }
+            synchronized(dnsPosts) { dnsPosts.add(form) }
+            if (!ignoreDnsWrites) {
+                form["DNSServer1"]?.takeIf { it.isNotEmpty() }?.let { dnsPrimary = it }
+                form["DNSServer2"]?.let { newSec ->
+                    if (!refuseClearingSecondaryDns || newSec.isNotEmpty()) {
+                        dnsSecondary = newSec
+                    }
+                }
+            }
         }
         return respond(xml("IF_ERRORID" to "0", "IF_ERRORSTR" to "SUCC"))
     }
@@ -358,13 +419,26 @@ class FakeRouterServerTest {
     // ------------------------------------------------------------------- tests
 
     @Test
-    fun snapshot_happyPath_singleLogin() = runBlocking {
+    fun snapshot_happyPath_singleLogin_andViewBeforeDataOrder() = runBlocking {
         val snap = client().snapshot()
         assertEquals("FakeHome", snap.wifi.ssid)
         assertEquals(51.2, snap.dsl.downstreamMbps, 0.001)
         assertEquals("1.1.1.1", snap.primaryDns)
         assertEquals(1, snap.devices.size)
         assertEquals(1, loginPosts.get())
+        // Verify every menuData read was immediately preceded by its menuView.
+        val expectedPairs = listOf(
+            "menuView:dslWanStatus" to "menuData:dsl_interface_status_lua.lua",
+            "menuView:wan_dsluser_config" to "menuData:wan_dsluser_config_lua.lua",
+            "menuView:wlanBasic" to "menuData:wlan_status_lua.lua",
+            "menuView:localNetStatus" to "menuData:dhcp4s_dhcphostinfo_m.lua",
+            "menuView:lanMgrIpv4" to "menuData:dhcp4s_dhcpbasiccfg_lua.lua",
+        )
+        for ((viewEntry, dataEntry) in expectedPairs) {
+            val vIdx = requestSequence.indexOf(viewEntry)
+            val dIdx = requestSequence.indexOf(dataEntry)
+            assertTrue("Expected $viewEntry before $dataEntry in $requestSequence", vIdx in 0 until dIdx)
+        }
     }
 
     @Test
@@ -402,17 +476,54 @@ class FakeRouterServerTest {
     }
 
     @Test
-    fun firmwareGate_blocksDnsWrite() = runBlocking {
+    fun expiredMenuView_reloginAndRetryOnce() = runBlocking {
+        expireFirstViewTag = "dslWanStatus"
+        val snap = client().snapshot()
+        assertEquals("FakeHome", snap.wifi.ssid)
+        assertEquals(2, loginPosts.get())
+    }
+
+    @Test
+    fun blankDslRead_recordedAsSectionErrorInsteadOfSilentSuccess() = runBlocking {
+        returnBlankDsl = true
+        val snap = client().snapshot()
+        assertTrue(snap.sectionErrors.containsKey("dsl"))
+        assertFalse(snap.dsl.hasDownstreamRate)
+    }
+
+    @Test
+    fun lowercaseSetCookie_withMaxAgeNegative_clearsCookie() = runBlocking {
+        sendClearingCookieOnDsl = true
+        clearingCookieHeader = "sess=abc123; Max-Age = -1; Path=/"
+        client().snapshot()
+        assertTrue(sawDslRequestAfterClear)
+        assertTrue(lastCookieHeaderAfterClear.isNullOrEmpty())
+    }
+
+    @Test
+    fun lowercaseSetCookie_withPastExpires_clearsCookie() = runBlocking {
+        sendClearingCookieOnDsl = true
+        clearingCookieHeader = "sess=abc123; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/"
+        client().snapshot()
+        assertTrue(sawDslRequestAfterClear)
+        assertTrue(lastCookieHeaderAfterClear.isNullOrEmpty())
+    }
+
+    @Test
+    fun firmwareGate_blocksUnsupportedBeforeSendingPassword() = runBlocking {
         softwareVer = "SOME-OTHER-FIRMWARE"
         val result = client(writes = true).updateDns("9.9.9.9", "")
         assertTrue(result.isFailure)
         assertTrue(result.exceptionOrNull()!!.message!!.contains("غير مدعوم") ||
             result.exceptionOrNull()!!.message!!.contains("يدعم"))
+        assertEquals(0, loginPosts.get())
         assertEquals(0, menuDataPosts.get())
     }
 
     @Test
-    fun dnsApplyAndRestore_withCheckHeaderVerified() = runBlocking {
+    fun dnsApplyAndRestore_withCheckHeaderVerified_andPreservesSourceAndEnable() = runBlocking {
+        dhcpServerEnable = "0"
+        dhcpDnsSource = "2"
         val c = client(writes = true)
         val applied = c.applyDnsAndGetPrevious("9.9.9.9", "149.112.112.112")
         assertTrue(applied.isSuccess)
@@ -426,6 +537,8 @@ class FakeRouterServerTest {
         val decrypted = cipher.doFinal(Base64.getDecoder().decode(check)).toString(Charsets.UTF_8)
         assertEquals(ZteH188aParser.sha256Hex(body), decrypted)
         assertTrue(body.endsWith("&_sessionTOKEN=$viewToken"))
+        assertEquals("0", dnsPosts.first()["ServerEnable"])
+        assertEquals("2", dnsPosts.first()["DnsServerSource"])
 
         val restored = c.restoreDns("1.1.1.1", "1.0.0.1")
         assertTrue(restored.isSuccess)
@@ -433,17 +546,47 @@ class FakeRouterServerTest {
     }
 
     @Test
-    fun dnsIgnoredWrite_countsAsFailure() = runBlocking {
+    fun dnsIgnoredWrite_countsAsFailure_andAttemptsRollback() = runBlocking {
         ignoreDnsWrites = true
         val result = client(writes = true).updateDns("9.9.9.9", "")
         assertTrue(result.isFailure)
         assertTrue(result.exceptionOrNull()!!.message!!.contains("لم يتم تأكيد"))
+        assertEquals(2, menuDataPosts.get())
     }
 
     @Test
-    fun betaWrites_failClosedWithoutPosting() = runBlocking {
-        val result = client(writes = false).updateDns("9.9.9.9", "")
+    fun dnsClearSecondaryRefused_failsAndRollsBack() = runBlocking {
+        refuseClearingSecondaryDns = true
+        val result = client(writes = true).updateDns("9.9.9.9", "")
         assertTrue(result.isFailure)
+        assertTrue(result.exceptionOrNull()!!.message!!.contains("لم يتم تأكيد"))
+        assertEquals("1.1.1.1", dnsPrimary)
+        assertEquals("1.0.0.1", dnsSecondary)
+    }
+
+    @Test
+    fun dnsWrite_missingInstId_abortsWithoutPosting() = runBlocking {
+        dhcpInstId = ""
+        val result = client(writes = true).updateDns("9.9.9.9", "")
+        assertTrue(result.isFailure)
+        assertEquals(0, menuDataPosts.get())
+    }
+
+    @Test
+    fun postSection_doesNotRetryOnUnexpectedNonXmlResponse() = runBlocking {
+        returnUnexpectedPostHtml = true
+        val result = client(writes = true).updateDns("9.9.9.9", "")
+        assertTrue(result.isFailure)
+        assertEquals(1, menuDataPosts.get())
+    }
+
+    @Test
+    fun betaWrites_failClosedWithoutAnyNetworkCall() = runBlocking {
+        val c = client(writes = false)
+        assertTrue(c.updateDns("9.9.9.9", "").isFailure)
+        assertTrue(c.reboot().isFailure)
+        assertTrue(c.setDeviceBlocked("AA:BB:CC:DD:EE:11", true).isFailure)
+        assertEquals(0, totalRequests.get())
         assertEquals(0, menuDataPosts.get())
     }
 
@@ -461,14 +604,14 @@ class FakeRouterServerTest {
     }
 
     @Test
-    fun wifiValidInput_reachesHonestBetaFailure() = runBlocking {
+    fun wifiValidInput_failsClosedLocallyInBeta() = runBlocking {
         val result = client().updateWifi(
             WifiUpdate(ssid = "ValidName", password = "valid-password", enabled = true),
         )
         assertTrue(result.isFailure)
         assertTrue(result.exceptionOrNull()!!.message!!.contains("البيتا") ||
             result.exceptionOrNull()!!.message!!.contains("غير مفعّل"))
-        assertTrue(totalRequests.get() > 0)
+        assertEquals(0, totalRequests.get())
     }
 
     @Test
@@ -500,5 +643,31 @@ class FakeRouterServerTest {
         )
         assertTrue(msg.contains("غير مشفر"))
         assertFalse(msg.contains("CLEARTEXT"))
+    }
+
+    @Test
+    fun http401And403_returnDedicatedArabicError() = runBlocking {
+        for (code in listOf(401, 403)) {
+            httpErrorStatusCode = code
+            val res = client().testConnection()
+            assertTrue("Expected failure for HTTP $code", res.isFailure)
+            val msg = res.exceptionOrNull()!!.message.orEmpty()
+            assertTrue("Unexpected message for HTTP $code: $msg", msg.contains("HTTP $code") && msg.contains("رفض الراوتر"))
+        }
+        httpErrorStatusCode = null
+    }
+
+    @Test
+    fun logout_clearsSessionAndRequiresRelogin() = runBlocking {
+        val c = client()
+        val first = c.snapshot()
+        assertEquals("FakeHome", first.wifi.ssid)
+        assertEquals(1, loginPosts.get())
+
+        c.logout()
+
+        val second = c.snapshot()
+        assertEquals("FakeHome", second.wifi.ssid)
+        assertEquals(2, loginPosts.get())
     }
 }
