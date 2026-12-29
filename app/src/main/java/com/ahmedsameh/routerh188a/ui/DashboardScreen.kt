@@ -451,8 +451,20 @@ fun RouterDashboard(
                                             testResultMessage = uiState.testResultMessage,
                                             testResultIsSuccess = uiState.testResultIsSuccess,
                                             onMessage = viewModel::postMessage,
-                                            onSaveAndTest = viewModel::saveConnectionSettings,
-                                            onTestConnection = viewModel::testConnectionDraft,
+                                            onSaveAndTest = { gw, user, pass ->
+                                                onRequestSensitiveAuth("حفظ إعدادات الاتصال") {
+                                                    viewModel.saveConnectionSettings(gw, user, pass)
+                                                }
+                                            },
+                                            onTestConnection = { gw, user, typedPass ->
+                                                if (typedPass.isNullOrEmpty() && uiState.connectionSettings.hasSavedPassword) {
+                                                    onRequestSensitiveAuth("اختبار الاتصال بكلمة السر المحفوظة") {
+                                                        viewModel.testConnectionDraft(gw, user, typedPass)
+                                                    }
+                                                } else {
+                                                    viewModel.testConnectionDraft(gw, user, typedPass)
+                                                }
+                                            },
                                             onThemeModeChange = viewModel::setThemeMode,
                                             onSecurityOptionsChange = viewModel::setSecurityOptions,
                                             canLogout = uiState.snapshot != null,
@@ -463,7 +475,11 @@ fun RouterDashboard(
                                                 }
                                             },
                                             onRebootClick = { showRebootDialog = true },
-                                            onClearCertificatePin = viewModel::clearCertificatePin,
+                                            onClearCertificatePin = {
+                                                onRequestSensitiveAuth("إعادة تعيين تثبيت شهادة الراوتر") {
+                                                    viewModel.clearCertificatePin()
+                                                }
+                                            },
                                             routerFirmware = uiState.snapshot?.status?.firmware,
                                         )
                                     }

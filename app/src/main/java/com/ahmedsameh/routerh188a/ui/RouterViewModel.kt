@@ -472,6 +472,12 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun rebuildClient(settings: RouterConnectionSettings) {
+        val previousClient = activeClient
+        if (previousClient != null) {
+            viewModelScope.launch {
+                runCatching { previousClient.logout() }
+            }
+        }
         val host = settings.gatewayIp.trim()
         try {
             val client = ZteH188aClient(

@@ -367,6 +367,10 @@ class ZteH188aClient(
             password: String,
             writesEnabled: Boolean = false,
         ): ZteH188aClient {
+            val host = java.net.URI(baseUrl.trim()).host
+            require(host == "127.0.0.1" || host == "localhost") {
+                "forTest only allows loopback hosts."
+            }
             val session = ZteRouterSession(
                 baseUrl = baseUrl,
                 username = username,

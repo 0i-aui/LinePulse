@@ -73,7 +73,12 @@ object NetworkDiagnostics {
     }.distinctUntilChanged()
 
     internal fun defaultTargets(gatewayIp: String): List<Triple<String, String, Int>> {
-        val cleanGateway = gatewayIp.trim().ifEmpty { RouterConnectionSettings.DEFAULT_GATEWAY_IP }
+        val trimmed = gatewayIp.trim()
+        val cleanGateway = if (NetworkValidators.isPrivateLanIpv4(trimmed)) {
+            trimmed
+        } else {
+            RouterConnectionSettings.DEFAULT_GATEWAY_IP
+        }
         return listOf(
             Triple("الراوتر (HTTPS)", cleanGateway, 443),
             Triple("Cloudflare DNS", "1.1.1.1", 443),
