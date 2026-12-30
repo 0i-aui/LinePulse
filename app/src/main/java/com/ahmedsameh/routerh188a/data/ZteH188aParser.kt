@@ -334,29 +334,29 @@ object ZteH188aParser {
             return round1(value / 1000.0) to true
         }
 
-        fun parseDb(name: String, label: String): Pair<Double, Boolean> {
+        fun parseDb(name: String, label: String): Triple<Double, Boolean, Boolean> {
             val raw = params[name]?.trim()
-            if (raw.isNullOrEmpty()) return 0.0 to false
+            if (raw.isNullOrEmpty()) return Triple(0.0, false, false)
             val value = raw.toDoubleOrNull()
             if (value == null || !value.isFinite() || value < 0.0) {
                 notes += "$label (قيمة خام غير متوقعة: $raw)"
-                return 0.0 to false
+                return Triple(0.0, false, false)
             }
             val (scaled, ambiguous) = scaleTenthDbWithFlag(raw, value)
             if (ambiguous) {
                 notes += "$label: عُرضت القيمة الخام ($raw) لأنها خارج نطاق القسمة المفترض (≥ 25)"
             }
-            return round1(scaled) to true
+            return Triple(round1(scaled), true, ambiguous)
         }
 
         val (downMbps, hasDown) = parseKbps("Downstream_current_rate", "التنزيل")
         val (upMbps, hasUp) = parseKbps("Upstream_current_rate", "الرفع")
         val (maxDownMbps, hasMaxDown) = parseKbps("Downstream_max_rate", "أقصى تنزيل")
         val (maxUpMbps, hasMaxUp) = parseKbps("Upstream_max_rate", "أقصى رفع")
-        val (downAtt, hasDownAtt) = parseDb("Downstream_attenuation", "توهين التنزيل")
-        val (upAtt, hasUpAtt) = parseDb("Upstream_attenuation", "توهين الرفع")
-        val (downNoise, hasDownNoise) = parseDb("Downstream_noise_margin", "SNR التنزيل")
-        val (upNoise, hasUpNoise) = parseDb("Upstream_noise_margin", "SNR الرفع")
+        val (downAtt, hasDownAtt, downAttRaw) = parseDb("Downstream_attenuation", "توهين التنزيل")
+        val (upAtt, hasUpAtt, upAttRaw) = parseDb("Upstream_attenuation", "توهين الرفع")
+        val (downNoise, hasDownNoise, downNoiseRaw) = parseDb("Downstream_noise_margin", "SNR التنزيل")
+        val (upNoise, hasUpNoise, upNoiseRaw) = parseDb("Upstream_noise_margin", "SNR الرفع")
         val crcRaw = params["DownCrc_errors"]?.trim()?.toIntOrNull()
         val hasCrc = crcRaw != null && crcRaw >= 0
         val modulation = modulationRaw?.trim()?.takeIf { it.isNotEmpty() } ?: "--"
@@ -383,6 +383,10 @@ object ZteH188aParser {
             hasUpstreamNoiseMargin = hasUpNoise,
             hasCrcErrors = hasCrc,
             scalingNote = notes.takeIf { it.isNotEmpty() }?.joinToString(" • "),
+            noiseMarginIsRaw = downNoiseRaw,
+            upstreamNoiseMarginIsRaw = upNoiseRaw,
+            attenuationIsRaw = downAttRaw,
+            upstreamAttenuationIsRaw = upAttRaw,
         )
     }
 
@@ -419,8 +423,15 @@ object ZteH188aParser {
             return inst["RadioStatus"]?.trim() == "1"
         }
 
-        fun enabledOf(primary: Map<String, String>?, band5g: Boolean): Boolean =
-            radioOn(band5g) ?: (primary?.get("Enable")?.trim() == "1")
+        fun enabledOf(primary: Map<String, String>?, band5g: Boolean): Boolean {
+            val radio = radioOn(band5g)
+            val apnEnable = primary?.get("Enable")?.trim()?.takeIf { it.isNotEmpty() }?.let { it == "1" }
+            return when {
+                radio == false || apnEnable == false -> false
+                radio == true && apnEnable == true -> true
+                else -> radio ?: apnEnable ?: false
+            }
+        }
 
         fun channelOf(primary: Map<String, String>?): String =
             primary?.get("ChannelInUsed")?.trim()?.takeIf { it.isNotEmpty() } ?: "--"

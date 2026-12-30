@@ -13,7 +13,7 @@ import java.io.IOException
  * browser capture. See ZteRouterSession for transport/session rules and
  * docs/COMPATIBILITY.md for what is/isn't proven.
  *
- * Beta policy (0.8.0-beta1): read-only. Firmware gate first — a missing
+ * Beta policy (0.8.0-beta2): read-only. Firmware gate first — a missing
  * or different SoftwareVer/HardwareVer means "unsupported", and writes
  * stay disabled until the owner confirms them on the real router.
  */
@@ -402,8 +402,17 @@ class ZteH188aClient(
     // ------------------------------------------------------------------ gate
 
     private suspend fun requireSupportedInfo(): Map<String, String> {
-        val info = session.fetchGateInfo()
+        val info = try {
+            session.fetchGateInfo()
+        } catch (e: CancellationException) {
+            session.discardPendingPin()
+            throw e
+        } catch (e: Exception) {
+            session.discardPendingPin()
+            throw e
+        }
         if (!ZteH188aParser.isSupportedDevice(info)) {
+            session.discardPendingPin()
             throw IOException(UNSUPPORTED_MESSAGE)
         }
         session.commitPendingPin()

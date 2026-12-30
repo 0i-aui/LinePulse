@@ -333,17 +333,32 @@ fun OverviewTab(
                 )
                 InfoRow(
                     "SNR التنزيل",
-                    if (data.dsl.hasNoiseMargin) "${data.dsl.noiseMarginDb} dB" else absent,
+                    SectionStateLabels.formatDslDb(
+                        hasValue = data.dsl.hasNoiseMargin,
+                        value = data.dsl.noiseMarginDb,
+                        isRaw = data.dsl.noiseMarginIsRaw,
+                    ),
                     ltrValue = true,
                 )
                 InfoRow(
                     "SNR الرفع",
-                    if (data.dsl.hasUpstreamNoiseMargin) "${data.dsl.upstreamNoiseMarginDb} dB" else absent,
+                    SectionStateLabels.formatDslDb(
+                        hasValue = data.dsl.hasUpstreamNoiseMargin,
+                        value = data.dsl.upstreamNoiseMarginDb,
+                        isRaw = data.dsl.upstreamNoiseMarginIsRaw,
+                    ),
                     ltrValue = true,
                 )
                 InfoRow(
                     "التوهين (تنزيل/رفع)",
-                    "${if (data.dsl.hasAttenuation) data.dsl.attenuationDb else absent} / ${if (data.dsl.hasUpstreamAttenuation) data.dsl.upstreamAttenuationDb else absent} dB",
+                    SectionStateLabels.formatDslDbPair(
+                        hasFirst = data.dsl.hasAttenuation,
+                        first = data.dsl.attenuationDb,
+                        firstIsRaw = data.dsl.attenuationIsRaw,
+                        hasSecond = data.dsl.hasUpstreamAttenuation,
+                        second = data.dsl.upstreamAttenuationDb,
+                        secondIsRaw = data.dsl.upstreamAttenuationIsRaw,
+                    ),
                     ltrValue = true,
                 )
                 InfoRow(
@@ -518,7 +533,7 @@ private fun RouterHeroCard(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = snapshot.status.model.takeUnless { it == RouterSnapshot.ABSENT_VALUE }
-                            ?: "Router H188A",
+                            ?: "LinePulse • H188A",
                         style = MaterialTheme.typography.titleLarge,
                         color = Color.White,
                         fontWeight = FontWeight.Bold,

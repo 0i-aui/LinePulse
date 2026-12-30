@@ -947,6 +947,55 @@ class FakeRouterServerTest {
         assertTrue(!savedPin.isNullOrBlank())
     }
 
+    @Test
+    fun pendingPin_discardedWhenFirmwareGateFails() = runBlocking {
+        var savedPin: String? = null
+        val session = ZteRouterSession(
+            baseUrl = baseUrl,
+            username = "vodafone",
+            passwordProvider = { correctPassword },
+            pinProvider = { savedPin },
+            pinSaver = { savedPin = it },
+            enforcePinning = false,
+        )
+        val certA = syntheticCert(byteArrayOf(10, 20, 30, 40))
+        val certB = syntheticCert(byteArrayOf(50, 60, 70, 80))
+
+        // Simulate handshake holding certA as pending before firmware gate check.
+        session.verifyServerPinForTest(arrayOf(certA))
+        assertEquals(null, savedPin)
+
+        // Firmware gate rejects unsupported router -> client must discard pendingPin.
+        softwareVer = "UNSUPPORTED_ROUTER"
+        val c = ZteH188aClient(
+            gatewayIp = "127.0.0.1",
+            username = "vodafone",
+            passwordProvider = { correctPassword },
+            sessionOverride = session,
+        )
+        val res = runCatching { c.snapshot() }
+        assertTrue(res.isFailure)
+        assertEquals(null, savedPin)
+
+        // Because pendingPin was discarded, a subsequent handshake with certB is NOT rejected against certA.
+        session.verifyServerPinForTest(arrayOf(certB))
+        assertEquals(null, savedPin)
+    }
+
+    @Test
+    fun c28_concurrentEnsureLoggedIn_sharesSingleLoginInsideAuthMutex() = runBlocking {
+        val session = ZteRouterSession(
+            baseUrl = baseUrl,
+            username = "vodafone",
+            passwordProvider = { correctPassword },
+            enforcePinning = false,
+        )
+        (1..5).map {
+            async(Dispatchers.Default) { session.ensureLoggedIn() }
+        }.awaitAll()
+        assertEquals("authMutex single-flight must send exactly 1 login POST", 1, loginPosts.get())
+    }
+
     private fun syntheticCert(encodedBytes: ByteArray): java.security.cert.X509Certificate =
         object : java.security.cert.X509Certificate() {
             override fun getEncoded(): ByteArray = encodedBytes

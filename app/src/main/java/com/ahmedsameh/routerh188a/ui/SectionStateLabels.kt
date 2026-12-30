@@ -74,4 +74,28 @@ internal object SectionStateLabels {
         }
         append("الأقسام غير المقروءة تظهر كـ«$UNKNOWN_TEXT» أو «$FAILED_TEXT» وليست قيماً فعلية.")
     }
+
+    fun formatDslDb(hasValue: Boolean, value: Double, isRaw: Boolean): String = when {
+        !hasValue -> com.ahmedsameh.routerh188a.data.RouterSnapshot.ABSENT_VALUE
+        isRaw -> "${value.toInt()} (raw)"
+        else -> "$value dB"
+    }
+
+    fun formatDslDbPair(
+        hasFirst: Boolean,
+        first: Double,
+        firstIsRaw: Boolean,
+        hasSecond: Boolean,
+        second: Double,
+        secondIsRaw: Boolean,
+    ): String {
+        val absent = com.ahmedsameh.routerh188a.data.RouterSnapshot.ABSENT_VALUE
+        if (!hasFirst && !hasSecond) return absent
+        if (firstIsRaw || secondIsRaw) {
+            return "${formatDslDb(hasFirst, first, firstIsRaw)} / ${formatDslDb(hasSecond, second, secondIsRaw)}"
+        }
+        val firstStr = if (hasFirst) first.toString() else absent
+        val secondStr = if (hasSecond) second.toString() else absent
+        return "$firstStr / $secondStr dB"
+    }
 }

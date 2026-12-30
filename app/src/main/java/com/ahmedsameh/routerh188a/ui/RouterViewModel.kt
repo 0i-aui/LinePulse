@@ -114,6 +114,22 @@ internal fun resolveDraftPassword(
     )
 }
 
+internal fun validateSaveConnectionSettings(
+    previousGatewayIp: String,
+    nextGatewayIp: String,
+    newPassword: String?,
+): String? {
+    val cleanPrev = previousGatewayIp.trim()
+    val cleanNext = nextGatewayIp.trim().ifEmpty {
+        com.ahmedsameh.routerh188a.data.RouterConnectionSettings.DEFAULT_GATEWAY_IP
+    }
+    val gatewayChanged = !cleanPrev.equals(cleanNext, ignoreCase = true)
+    if (gatewayChanged && newPassword.isNullOrEmpty()) {
+        return "عند تغيير عنوان البوابة، يجب إدخال كلمة سر الراوتر يدويًا حتى لا تُرسل كلمة السر المحفوظة لعنوان جديد."
+    }
+    return null
+}
+
 internal suspend fun runDraftConnectionTest(client: RouterClient): Result<RouterStatus> = try {
     client.testConnection()
 } finally {
@@ -425,6 +441,21 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
         newPassword: String?,
     ) {
         val previousGateway = _uiState.value.connectionSettings.gatewayIp.trim()
+        val validationError = validateSaveConnectionSettings(
+            previousGatewayIp = previousGateway,
+            nextGatewayIp = gatewayIp,
+            newPassword = newPassword,
+        )
+        if (validationError != null) {
+            _uiState.update {
+                it.copy(
+                    testResultMessage = validationError,
+                    testResultIsSuccess = false,
+                )
+            }
+            postMessage(validationError)
+            return
+        }
         val savedOk = credentialsStore.saveSettings(
             gatewayIp = gatewayIp,
             username = username,

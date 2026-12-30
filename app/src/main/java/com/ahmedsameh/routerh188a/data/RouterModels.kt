@@ -88,6 +88,10 @@ data class DslInfo(
     val hasUpstreamNoiseMargin: Boolean = true,
     val hasCrcErrors: Boolean = true,
     val scalingNote: String? = null,
+    val noiseMarginIsRaw: Boolean = false,
+    val upstreamNoiseMarginIsRaw: Boolean = false,
+    val attenuationIsRaw: Boolean = false,
+    val upstreamAttenuationIsRaw: Boolean = false,
 )
 
 

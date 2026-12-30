@@ -398,6 +398,7 @@ fun RouterDashboard(
                                             listState = wifiListState,
                                             isBusy = uiState.isBusy,
                                             writesEnabled = uiState.writesEnabled,
+                                            hideSensitiveInfo = uiState.hideSensitiveInfo,
                                             saveSuccessCount = uiState.wifiSaveCount,
                                             onCopiedMessage = viewModel::postMessage,
                                             onSaveWifi = { update ->
