@@ -281,16 +281,46 @@ class ZteH188aClient(
                 "DNSServer2" to s,
                 "DnsServerSource" to (current.source ?: "1"),
             )
-            session.postSection(
-                viewTag = "lanMgrIpv4",
-                dataTag = "dhcp4s_dhcpbasiccfg_lua.lua",
-                params = fields,
-                resendOnExpired = false,
-            )
-
-            val after = ZteH188aParser.parseDnsInfo(
-                session.fetchSection("lanMgrIpv4", "dhcp4s_dhcpbasiccfg_lua.lua"),
-            )
+            val after = try {
+                session.postSection(
+                    viewTag = "lanMgrIpv4",
+                    dataTag = "dhcp4s_dhcpbasiccfg_lua.lua",
+                    params = fields,
+                    resendOnExpired = false,
+                )
+                ZteH188aParser.parseDnsInfo(
+                    session.fetchSection("lanMgrIpv4", "dhcp4s_dhcpbasiccfg_lua.lua"),
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val reread = runCatching {
+                    ZteH188aParser.parseDnsInfo(
+                        session.fetchSection("lanMgrIpv4", "dhcp4s_dhcpbasiccfg_lua.lua"),
+                    )
+                }.getOrNull()
+                if (reread == null) {
+                    throw IOException(
+                        "تعذر التحقق من حالة DNS بعد إرسال التعديل (${e.message ?: "خطأ غير معروف"}). " +
+                            "حالة الراوتر غير معروفة — تحقق من صفحة الراوتر يدويًا.",
+                        e,
+                    )
+                }
+                val prevSec = current.secondary.takeUnless { it == RouterSnapshot.ABSENT_VALUE }.orEmpty()
+                val rereadSec = reread.secondary.takeUnless { it == RouterSnapshot.ABSENT_VALUE }.orEmpty()
+                if (reread.primary != current.primary || rereadSec != prevSec) {
+                    val rollbackNote = attemptDnsRollback(instId, current)
+                    throw IOException(
+                        "حدث خطأ بعد إرسال DNS (${e.message ?: "خطأ غير معروف"})، لكن الراوتر غيّر القيم إلى " +
+                            "(${reread.primary} / ${reread.secondary}). $rollbackNote",
+                        e,
+                    )
+                }
+                throw IOException(
+                    "فشل تعديل DNS (${e.message ?: "خطأ غير معروف"}). أعدنا القراءة ولم تتغير إعدادات الراوتر.",
+                    e,
+                )
+            }
             val primaryMatches = after.primary == p
             val secondaryMatches = if (s.isEmpty()) {
                 after.secondary.isEmpty() || after.secondary == RouterSnapshot.ABSENT_VALUE
@@ -376,6 +406,7 @@ class ZteH188aClient(
         if (!ZteH188aParser.isSupportedDevice(info)) {
             throw IOException(UNSUPPORTED_MESSAGE)
         }
+        session.commitPendingPin()
         return info
     }
 

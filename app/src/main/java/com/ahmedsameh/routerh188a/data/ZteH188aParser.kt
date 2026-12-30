@@ -31,6 +31,13 @@ object ZteH188aParser {
     const val TARGET_SOFTWARE_MARKER = "V2.1.1P9N3_VDF"
     const val TARGET_HARDWARE_MARKER = "V2.1.1"
 
+    private val softwareMarkerRegex = Regex(
+        """(?<![A-Za-z0-9_])${Regex.escape(TARGET_SOFTWARE_MARKER)}(?![A-Za-z0-9_])""",
+    )
+    private val hardwareMarkerRegex = Regex(
+        """(?<![A-Za-z0-9_.])${Regex.escape(TARGET_HARDWARE_MARKER)}(?![A-Za-z0-9_.])""",
+    )
+
     private val xmlEntityRegex = Regex("""&(amp|lt|gt|quot|apos|#x[0-9A-Fa-f]+|#[0-9]+);""")
     private val wifiQrSpecialRegex = Regex("""([\\;,:"])""")
 
@@ -270,13 +277,16 @@ object ZteH188aParser {
 
     /**
      * Firmware/model gate from hiddenData msgShow_beforeLogin fields.
+     * Uses token-boundary matching so suffix extensions (e.g. `VDFT9`,
+     * `V2.1.10`, `V2.1.1.2`) are rejected. Switch to exact equality after
+     * trim once the owner confirms the literal router-reported strings.
      * Missing or different values mean "unsupported" — never guessed.
      */
     fun isSupportedDevice(info: Map<String, String>): Boolean {
-        val software = info["SoftwareVer"].orEmpty()
-        val hardware = info["HardwareVer"].orEmpty()
-        return software.contains(TARGET_SOFTWARE_MARKER) &&
-            hardware.contains(TARGET_HARDWARE_MARKER)
+        val software = info["SoftwareVer"]?.trim().orEmpty()
+        val hardware = info["HardwareVer"]?.trim().orEmpty()
+        return softwareMarkerRegex.containsMatchIn(software) &&
+            hardwareMarkerRegex.containsMatchIn(hardware)
     }
 
     fun parseStatus(info: Map<String, String>, gatewayIp: String, dslStatusRaw: String?): RouterStatus {
