@@ -800,6 +800,49 @@ class FakeRouterServerTest {
     }
 
     @Test
+    fun c03_twoSessionTimeoutSections_keepsOtherSectionsAndSendsExactlyTwoLogins() = runBlocking {
+        val timeoutBody = "<ajax_response_xml_root>" +
+            "<IF_ERRORID>-1</IF_ERRORID><IF_ERRORSTR>SessionTimeout</IF_ERRORSTR>" +
+            "</ajax_response_xml_root>"
+        customMenuDataResponses = mapOf(
+            "dsl_interface_status_lua.lua" to timeoutBody,
+            "wlan_status_lua.lua" to timeoutBody,
+        )
+        val snap = client().snapshot()
+        assertEquals(2, loginPosts.get())
+        assertEquals(com.ahmedsameh.routerh188a.data.SectionState.FAILED, snap.sectionState("dsl"))
+        assertEquals(com.ahmedsameh.routerh188a.data.SectionState.FAILED, snap.sectionState("wifi_status"))
+        assertEquals(
+            "انتهت جلسة الراوتر مجددًا؛ تعذرت قراءة هذا القسم.",
+            snap.sectionErrors["wifi_status"],
+        )
+        assertEquals(com.ahmedsameh.routerh188a.data.SectionState.LOADED, snap.sectionState("wanConfig"))
+        assertEquals(com.ahmedsameh.routerh188a.data.SectionState.LOADED, snap.sectionState("wifi_radio"))
+        assertEquals(com.ahmedsameh.routerh188a.data.SectionState.LOADED, snap.sectionState("devices"))
+        assertEquals(com.ahmedsameh.routerh188a.data.SectionState.LOADED, snap.sectionState("dns"))
+        assertEquals(1, snap.devices.size)
+        assertEquals("1.1.1.1", snap.primaryDns)
+    }
+
+    @Test
+    fun snapshot_allCoreSectionsFail_appendsFailedKeysInBrackets() = runBlocking {
+        val timeoutBody = "<ajax_response_xml_root>" +
+            "<IF_ERRORID>-1</IF_ERRORID><IF_ERRORSTR>SessionTimeout</IF_ERRORSTR>" +
+            "</ajax_response_xml_root>"
+        customMenuDataResponses = mapOf(
+            "dsl_interface_status_lua.lua" to timeoutBody,
+            "wlan_status_lua.lua" to timeoutBody,
+            "dhcp4s_dhcphostinfo_m.lua" to timeoutBody,
+            "dhcp4s_dhcpbasiccfg_lua.lua" to timeoutBody,
+        )
+        val res = runCatching { client().snapshot() }
+        assertTrue(res.isFailure)
+        val msg = res.exceptionOrNull()!!.message.orEmpty()
+        assertTrue("Expected failed keys in brackets, got: $msg", msg.contains("[dsl, wifi_status, devices, dns]"))
+        assertEquals(2, loginPosts.get())
+    }
+
+    @Test
     fun c04_snapshotTimeoutAfterFirstSection_preservesLoadedAndReportsArabicTimeout() = runBlocking {
         menuDataDelaysMs = mapOf("wan_dsluser_config_lua.lua" to 250L)
         val c = ZteH188aClient.forTest(

@@ -83,7 +83,11 @@ class ZteH188aClient(
                         value
                     } catch (e: ZteRouterSession.RouterAuthException) {
                         sectionStates[key] = SectionState.FAILED
-                        throw e
+                        if (e.shouldLatch) {
+                            throw e
+                        }
+                        sectionErrors[key] = "انتهت جلسة الراوتر مجددًا؛ تعذرت قراءة هذا القسم."
+                        null
                     } catch (e: TimeoutCancellationException) {
                         sectionStates[key] = SectionState.FAILED
                         sectionErrors[key] = formatSnapshotTimeoutMessage(snapshotTimeoutMs)
@@ -145,7 +149,13 @@ class ZteH188aClient(
                         sectionErrors.values.firstOrNull()
                             ?: "تعذر قراءة أي بيانات من الراوتر."
                     }
-                    throw IOException(first)
+                    val failedKeys = sectionErrors.keys.filter { it != TIMEOUT_SECTION_KEY }
+                    val suffix = if (failedKeys.isNotEmpty()) {
+                        " [${failedKeys.joinToString(", ")}]"
+                    } else {
+                        ""
+                    }
+                    throw IOException(first + suffix)
                 }
 
                 val dslRawStatus = dslXml?.let { ZteH188aParser.parseFlatParams(it)["Status"] }
