@@ -415,4 +415,34 @@ class ZteH188aParserTest {
         assertFalse(SecureCredentialsStore.isPinHostMatch(null, "192.168.1.254"))
         assertFalse(SecureCredentialsStore.isPinHostMatch("", "10.0.0.1"))
     }
+
+    @Test
+    fun c05_extractReadError_detectsParaPairsAndDirectTags() {
+        val directErr = "<ajax_response_xml_root><IF_ERRORID>-1</IF_ERRORID></ajax_response_xml_root>"
+        assertTrue(ZteH188aParser.extractReadError(directErr) is ZteH188aParser.ActionResult.Error)
+
+        val directErrWithSucc = "<ajax_response_xml_root><IF_ERRORID>2</IF_ERRORID><IF_ERRORSTR>SUCC</IF_ERRORSTR></ajax_response_xml_root>"
+        assertTrue(ZteH188aParser.extractReadError(directErrWithSucc) is ZteH188aParser.ActionResult.Error)
+
+        val directTimeout = "<ajax_response_xml_root><IF_ERRORID>0</IF_ERRORID><IF_ERRORSTR>SessionTimeout</IF_ERRORSTR></ajax_response_xml_root>"
+        assertEquals(
+            ZteH188aParser.ActionResult.SessionExpired,
+            ZteH188aParser.extractReadError(directTimeout),
+        )
+
+        val pairErr = xml("IF_ERRORID" to "5", "IF_ERRORSTR" to "InvalidParam")
+        val pairResult = ZteH188aParser.extractReadError(pairErr)
+        assertTrue(pairResult is ZteH188aParser.ActionResult.Error)
+        assertTrue((pairResult as ZteH188aParser.ActionResult.Error).message.contains("غير مقبولة"))
+
+        val pairOk = xml("IF_ERRORID" to "0", "IF_ERRORSTR" to "SUCC")
+        assertNull(ZteH188aParser.extractReadError(pairOk))
+
+        val normalData = instance("DEV.DSL", "Status" to "Showtime")
+        assertNull(ZteH188aParser.extractReadError(normalData))
+
+        // Write acceptance in parseActionResult remains unchanged (direct <IF_ERRORID>0</IF_ERRORID> is NOT accepted as write success).
+        val directZero = "<ajax_response_xml_root><IF_ERRORID>0</IF_ERRORID></ajax_response_xml_root>"
+        assertTrue(ZteH188aParser.parseActionResult(directZero, strictWriteExpiry = true) is ZteH188aParser.ActionResult.Error)
+    }
 }

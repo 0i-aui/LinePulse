@@ -50,9 +50,11 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.ahmedsameh.routerh188a.data.NetworkValidators
 import com.ahmedsameh.routerh188a.data.RouterSnapshot
+import com.ahmedsameh.routerh188a.data.SectionState
 import com.ahmedsameh.routerh188a.data.WifiUpdate
 import com.ahmedsameh.routerh188a.data.ZteH188aParser
 import com.ahmedsameh.routerh188a.ui.LocalRouterColors
+import com.ahmedsameh.routerh188a.ui.SectionStateLabels
 import com.ahmedsameh.routerh188a.ui.components.AlertBanner
 import com.ahmedsameh.routerh188a.ui.components.ElevatedSectionCard
 import com.ahmedsameh.routerh188a.ui.components.LtrTextField
@@ -72,6 +74,8 @@ fun WifiTab(
     onSaveWifi: (WifiUpdate) -> Unit,
 ) {
     val wifi = snapshot?.wifi
+    val wifiStatusState = snapshot?.sectionState("wifi_status") ?: SectionState.UNKNOWN
+    val wifiRadioState = snapshot?.sectionState("wifi_radio") ?: SectionState.UNKNOWN
     val context = LocalContext.current
     val ext = LocalRouterColors.current
 
@@ -111,41 +115,77 @@ fun WifiTab(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
+        if (snapshot != null && wifiStatusState != SectionState.LOADED) {
+            item(key = "wifi_state_banner") {
+                AlertBanner(
+                    icon = Icons.Rounded.Info,
+                    title = if (wifiStatusState == SectionState.FAILED) "تعذرت قراءة بيانات الواي فاي" else "حالة الواي فاي غير معروفة",
+                    message = snapshot.sectionErrors["wifi_status"]
+                        ?: "لم تُقرأ بيانات الواي فاي من الراوتر، لذلك لا تمثّل القيم الظاهرة حالة الشبكة الفعلية.",
+                    containerColor = ext.warningContainer,
+                    contentColor = ext.onWarningContainer,
+                )
+            }
+        } else if (snapshot != null && wifiRadioState != SectionState.LOADED) {
+            item(key = "wifi_radio_state_banner") {
+                AlertBanner(
+                    icon = Icons.Rounded.Info,
+                    title = "حالة تشغيل الراديو غير مؤكدة",
+                    message = snapshot.sectionErrors["wifi_radio"]
+                        ?: "تعذر تأكيد حالة تشغيل/إيقاف الراديو من الراوتر.",
+                    containerColor = ext.warningContainer,
+                    contentColor = ext.onWarningContainer,
+                )
+            }
+        }
+
         // BAND OVERVIEW CHIPS
         if (wifi != null) {
             item(key = "band_summary") {
+                val confirmed24 = wifiStatusState == SectionState.LOADED && wifiRadioState == SectionState.LOADED
+                val confirmed5 = wifiStatusState == SectionState.LOADED && wifiRadioState == SectionState.LOADED
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     StatusPill(
-                        text = if (wifiEnabled) "2.4 GHz مفعّل" else "2.4 GHz معطّل",
-                        containerColor = if (wifiEnabled) {
-                            MaterialTheme.colorScheme.tertiaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.surfaceContainerHigh
+                        text = SectionStateLabels.formatWifiBandPillLabel(
+                            bandLabel = "2.4 GHz",
+                            enabled = wifiEnabled,
+                            statusState = wifiStatusState,
+                            radioState = wifiRadioState,
+                        ),
+                        containerColor = when {
+                            !confirmed24 -> ext.warningContainer
+                            wifiEnabled -> MaterialTheme.colorScheme.tertiaryContainer
+                            else -> MaterialTheme.colorScheme.surfaceContainerHigh
                         },
-                        contentColor = if (wifiEnabled) {
-                            MaterialTheme.colorScheme.onTertiaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
+                        contentColor = when {
+                            !confirmed24 -> ext.onWarningContainer
+                            wifiEnabled -> MaterialTheme.colorScheme.onTertiaryContainer
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
                         },
-                        dotColor = if (wifiEnabled) MaterialTheme.colorScheme.tertiary else null,
+                        dotColor = if (confirmed24 && wifiEnabled) MaterialTheme.colorScheme.tertiary else null,
                     )
                     if (show5gSection) {
                         StatusPill(
-                            text = if (enabled5g) "5 GHz مفعّل" else "5 GHz معطّل",
-                            containerColor = if (enabled5g) {
-                                MaterialTheme.colorScheme.secondaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.surfaceContainerHigh
+                            text = SectionStateLabels.formatWifiBandPillLabel(
+                                bandLabel = "5 GHz",
+                                enabled = enabled5g,
+                                statusState = wifiStatusState,
+                                radioState = wifiRadioState,
+                            ),
+                            containerColor = when {
+                                !confirmed5 -> ext.warningContainer
+                                enabled5g -> MaterialTheme.colorScheme.secondaryContainer
+                                else -> MaterialTheme.colorScheme.surfaceContainerHigh
                             },
-                            contentColor = if (enabled5g) {
-                                MaterialTheme.colorScheme.onSecondaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
+                            contentColor = when {
+                                !confirmed5 -> ext.onWarningContainer
+                                enabled5g -> MaterialTheme.colorScheme.onSecondaryContainer
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
                             },
-                            dotColor = if (enabled5g) MaterialTheme.colorScheme.secondary else null,
+                            dotColor = if (confirmed5 && enabled5g) MaterialTheme.colorScheme.secondary else null,
                         )
                     }
                 }
@@ -357,7 +397,7 @@ fun WifiTab(
                     )
                 }
             }
-        } else if (snapshot != null && wifi?.viewName5g == null && !snapshot.sectionErrors.containsKey("wifi") && !snapshot.sectionErrors.containsKey("wifi_status")) {
+        } else if (snapshot != null && wifi?.viewName5g == null && wifiStatusState == SectionState.LOADED && !snapshot.sectionErrors.containsKey("wifi")) {
             item(key = "wifi_5g_unavailable") {
                 AlertBanner(
                     icon = Icons.Rounded.Info,

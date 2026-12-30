@@ -146,6 +146,12 @@ object DnsPresets {
     )
 }
 
+enum class SectionState {
+    LOADED,
+    UNKNOWN,
+    FAILED,
+}
+
 data class RouterSnapshot(
     val status: RouterStatus,
     val wifi: WifiSettings,
@@ -156,7 +162,16 @@ data class RouterSnapshot(
     val dnsSource: String? = null,
     /** Non-empty when one or more router endpoints failed during partial fetch. */
     val sectionErrors: Map<String, String> = emptyMap(),
+    /** Explicit per-section read outcome so failed/unattempted sections never look like real data. */
+    val sectionStates: Map<String, SectionState> = emptyMap(),
 ) {
+    fun sectionState(key: String): SectionState =
+        sectionStates[key] ?: when {
+            sectionErrors.containsKey(key) -> SectionState.FAILED
+            sectionStates.isEmpty() -> SectionState.LOADED
+            else -> SectionState.UNKNOWN
+        }
+
     companion object {
         const val ABSENT_VALUE = "--"
     }

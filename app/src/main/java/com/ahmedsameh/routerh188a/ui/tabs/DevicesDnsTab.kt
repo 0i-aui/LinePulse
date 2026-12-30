@@ -72,8 +72,10 @@ import com.ahmedsameh.routerh188a.data.DnsPresets
 import com.ahmedsameh.routerh188a.data.NetworkValidators
 import com.ahmedsameh.routerh188a.data.PingTargetResult
 import com.ahmedsameh.routerh188a.data.RouterSnapshot
+import com.ahmedsameh.routerh188a.data.SectionState
 import com.ahmedsameh.routerh188a.ui.JetBrainsMonoFontFamily
 import com.ahmedsameh.routerh188a.ui.LocalRouterColors
+import com.ahmedsameh.routerh188a.ui.SectionStateLabels
 import com.ahmedsameh.routerh188a.ui.components.ElevatedSectionCard
 import com.ahmedsameh.routerh188a.ui.components.LtrTextField
 import com.ahmedsameh.routerh188a.ui.components.StatusPill
@@ -115,6 +117,8 @@ fun DevicesAndDnsTab(
         mutableStateOf(snapshot?.secondaryDns?.takeUnless { it == RouterSnapshot.ABSENT_VALUE } ?: "")
     }
 
+    val devicesState = snapshot?.sectionState("devices") ?: SectionState.UNKNOWN
+    val dnsState = snapshot?.sectionState("dns") ?: SectionState.UNKNOWN
     val allDevices = snapshot?.devices.orEmpty()
     val normalizedAliases = remember(deviceAliases) {
         deviceAliases.mapKeys { NetworkValidators.normalizeMac(it.key) }
@@ -165,7 +169,7 @@ fun DevicesAndDnsTab(
         // SEARCH & FILTERS
         item(key = "devices_header") {
             ElevatedSectionCard(
-                title = "الأجهزة المتصلة (${allDevices.size})",
+                title = SectionStateLabels.formatDevicesHeaderTitle(devicesState, allDevices.size),
                 icon = Icons.Rounded.Devices,
                 trailing = {
                     // Preserves 48dp minimum touch target
@@ -222,7 +226,12 @@ fun DevicesAndDnsTab(
                         FilterChip(
                             selected = deviceFilter == filter,
                             onClick = { deviceFilter = filter },
-                            label = { Text("${filter.label} ($count)") },
+                            label = {
+                                Text(
+                                    if (devicesState == SectionState.LOADED) "${filter.label} ($count)"
+                                    else "${filter.label} (--)",
+                                )
+                            },
                         )
                     }
                 }
@@ -236,7 +245,18 @@ fun DevicesAndDnsTab(
         }
 
         // DEVICE LIST
-        if (filteredDevices.isEmpty()) {
+        if (devicesState != SectionState.LOADED) {
+            item(key = "devices_error_or_unknown") {
+                AlertBanner(
+                    icon = Icons.Rounded.Info,
+                    title = if (devicesState == SectionState.FAILED) "تعذرت قراءة قائمة الأجهزة" else "حالة الأجهزة غير معروفة",
+                    message = snapshot?.sectionErrors?.get("devices")
+                        ?: "لم تُقرأ قائمة الأجهزة من جدول DHCP في الراوتر.",
+                    containerColor = ext.warningContainer,
+                    contentColor = ext.onWarningContainer,
+                )
+            }
+        } else if (filteredDevices.isEmpty()) {
             item(key = "devices_empty") {
                 Surface(
                     shape = MaterialTheme.shapes.large,
@@ -296,6 +316,17 @@ fun DevicesAndDnsTab(
                 title = "إعدادات DNS السريعة",
                 icon = Icons.Rounded.Dns,
             ) {
+                if (dnsState != SectionState.LOADED) {
+                    AlertBanner(
+                        icon = Icons.Rounded.Info,
+                        title = if (dnsState == SectionState.FAILED) "تعذرت قراءة إعدادات DNS" else "حالة DNS غير معروفة",
+                        message = snapshot?.sectionErrors?.get("dns")
+                            ?: "لم تُقرأ إعدادات DNS من الراوتر.",
+                        containerColor = ext.warningContainer,
+                        contentColor = ext.onWarningContainer,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                }
                 AlertBanner(
                     icon = Icons.Rounded.Info,
                     title = "نسخة البيتا للقراءة فقط",

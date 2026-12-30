@@ -14,8 +14,10 @@ import com.ahmedsameh.routerh188a.data.SecureCredentialsStore
 import com.ahmedsameh.routerh188a.data.ThemeMode
 import com.ahmedsameh.routerh188a.data.WifiUpdate
 import com.ahmedsameh.routerh188a.data.ZteH188aClient
+import com.ahmedsameh.routerh188a.data.ZteRouterSession
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -51,7 +53,45 @@ data class RouterUiState(
     val isPinging: Boolean = false,
     val wifiSaveCount: Int = 0,
     val writesEnabled: Boolean = false,
+    val authFailureLatched: Boolean = false,
 )
+
+internal data class AutoRefreshGateInput(
+    val onboardingCompleted: Boolean,
+    val isBusy: Boolean,
+    val isLoading: Boolean,
+    val hasActiveClient: Boolean,
+    val isOnLocalNetwork: Boolean,
+    val isAuthFailureLatched: Boolean,
+)
+
+internal fun shouldAutoRefresh(input: AutoRefreshGateInput): Boolean =
+    input.onboardingCompleted &&
+        !input.isBusy &&
+        !input.isLoading &&
+        input.hasActiveClient &&
+        input.isOnLocalNetwork &&
+        !input.isAuthFailureLatched
+
+internal fun reduceRefreshFailure(
+    current: RouterUiState,
+    error: Throwable,
+    gatewayIp: String,
+): RouterUiState = when (error) {
+    is TimeoutCancellationException -> current.copy(
+        isLoading = false,
+        loadError = ZteH188aClient.formatSnapshotTimeoutMessage(),
+    )
+    is ZteRouterSession.RouterAuthException -> current.copy(
+        isLoading = false,
+        authFailureLatched = true,
+        loadError = ZteH188aClient.describeNetworkError(error, gatewayIp),
+    )
+    else -> current.copy(
+        isLoading = false,
+        loadError = ZteH188aClient.describeNetworkError(error, gatewayIp),
+    )
+}
 
 class RouterViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -114,13 +154,16 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
                 delay(AUTO_REFRESH_INTERVAL_MS)
                 if (!isForeground) break
                 val st = _uiState.value
-                if (st.connectionSettings.onboardingCompleted &&
-                    !st.isBusy &&
-                    !st.isLoading &&
-                    activeClient != null &&
-                    isOnLocalNetwork.value
-                ) {
-                    refresh(resetSnapshot = false)
+                val gate = AutoRefreshGateInput(
+                    onboardingCompleted = st.connectionSettings.onboardingCompleted,
+                    isBusy = st.isBusy,
+                    isLoading = st.isLoading,
+                    hasActiveClient = activeClient != null,
+                    isOnLocalNetwork = isOnLocalNetwork.value,
+                    isAuthFailureLatched = st.authFailureLatched,
+                )
+                if (shouldAutoRefresh(gate)) {
+                    refresh(resetSnapshot = false, userInitiated = false)
                 }
             }
         }
@@ -153,9 +196,15 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
         _messages.tryEmit(message)
     }
 
-    fun refresh(resetSnapshot: Boolean = false) {
+    fun refresh(resetSnapshot: Boolean = false, userInitiated: Boolean = false) {
         val settings = _uiState.value.connectionSettings
         val client = activeClient
+        if (!userInitiated && _uiState.value.authFailureLatched) {
+            return
+        }
+        if (userInitiated && client is ZteH188aClient) {
+            client.resetAuthFailure()
+        }
         if (client == null) {
             val configErr = _uiState.value.configurationError
                 ?: "تعذر إنشاء اتصال بالراوتر. راجع عنوان البوابة في الإعدادات."
@@ -186,6 +235,7 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
                 current.copy(
                     isLoading = true,
                     loadError = null,
+                    authFailureLatched = if (userInitiated) false else current.authFailureLatched,
                     snapshot = if (resetSnapshot) null else current.snapshot,
                 )
             }
@@ -196,17 +246,15 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
                         snapshot = snap,
                         isLoading = false,
                         loadError = null,
+                        authFailureLatched = false,
                     )
                 }
+            } catch (e: TimeoutCancellationException) {
+                _uiState.update { current -> reduceRefreshFailure(current, e, settings.gatewayIp) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _uiState.update {
-                    it.copy(
-                        isLoading = false,
-                        loadError = ZteH188aClient.describeNetworkError(e, settings.gatewayIp),
-                    )
-                }
+                _uiState.update { current -> reduceRefreshFailure(current, e, settings.gatewayIp) }
             }
         }
     }
@@ -369,7 +417,7 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
         } else {
             postMessage("تم حفظ الإعدادات وتحديث الاتصال.")
         }
-        refresh(resetSnapshot = true)
+        refresh(resetSnapshot = true, userInitiated = true)
     }
 
     fun testConnectionDraft(
@@ -494,6 +542,7 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
                 it.copy(
                     configurationError = null,
                     writesEnabled = client.writesEnabled,
+                    authFailureLatched = false,
                 )
             }
         } catch (e: IllegalArgumentException) {
