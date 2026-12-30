@@ -243,7 +243,7 @@ fun RouterDashboard(
                             )
                         }
                         IconButton(
-                            onClick = { viewModel.refresh(resetSnapshot = false) },
+                            onClick = { viewModel.refresh(resetSnapshot = false, userInitiated = true) },
                             enabled = !uiState.isLoading && !uiState.isBusy,
                             modifier = Modifier.testTag("refresh_button"),
                         ) {
@@ -357,7 +357,7 @@ fun RouterDashboard(
                         isRefreshing = uiState.isLoading && uiState.snapshot != null,
                         onRefresh = {
                             if (!uiState.isLoading && !uiState.isBusy) {
-                                viewModel.refresh(resetSnapshot = false)
+                                viewModel.refresh(resetSnapshot = false, userInitiated = true)
                             }
                         },
                         modifier = Modifier.fillMaxSize(),
@@ -386,7 +386,7 @@ fun RouterDashboard(
                                             showMobileDataWarning = !isOnLocalNetwork,
                                             writesEnabled = uiState.writesEnabled,
                                             onCopiedMessage = viewModel::postMessage,
-                                            onRetry = { viewModel.refresh(resetSnapshot = false) },
+                                            onRetry = { viewModel.refresh(resetSnapshot = false, userInitiated = true) },
                                             onOpenSettings = { viewModel.selectTab(RouterTab.SETTINGS) },
                                             onOpenWifi = { viewModel.selectTab(RouterTab.WIFI) },
                                             onOpenDevices = { viewModel.selectTab(RouterTab.DEVICES_DNS) },

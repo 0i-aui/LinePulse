@@ -63,7 +63,17 @@ class ZteRouterSession(
     private val pinProvider: () -> String? = { null },
     private val pinSaver: (String) -> Unit = {},
     private val enforcePinning: Boolean = true,
+    private val nowMsProvider: () -> Long = { System.currentTimeMillis() },
 ) {
+    /**
+     * Typed authentication or lockout failure. Once latched, no further login
+     * POST is sent until [resetAuthFailure] is called by an explicit user action.
+     */
+    class RouterAuthException(
+        message: String,
+        val isLockout: Boolean = false,
+        val lockingTimeSeconds: Int = 0,
+    ) : IOException(message)
     private val queueMutex = Mutex()
     private val authMutex = Mutex()
     private val cookies = ConcurrentHashMap<String, String>()
@@ -83,10 +93,21 @@ class ZteRouterSession(
     @Volatile
     private var sessionPin: String? = null
 
+    @Volatile
+    private var authFailure: RouterAuthException? = null
+
+    @Volatile
+    private var inSnapshot: Boolean = false
+
+    @Volatile
+    private var snapshotReloginUsed: Boolean = false
+
     private val cleanBaseUrl: String = baseUrl.trim().trimEnd('/')
 
     private val baseHost: String =
         runCatching { URI(cleanBaseUrl).host.orEmpty() }.getOrDefault("")
+
+    private val gatewayKey: String = normalizeGatewayKey(cleanBaseUrl)
 
     init {
         if (enforcePinning) {
@@ -107,14 +128,74 @@ class ZteRouterSession(
         cookies.clear()
     }
 
+    /**
+     * Clears a latched auth failure only on explicit user action (retry, save
+     * settings, etc.). If a router-reported lockout window has not elapsed,
+     * the lockout remains enforced until the timer expires.
+     */
+    fun resetAuthFailure() {
+        val until = activeLockoutDeadlineMs()
+        if (until > 0L) {
+            val remainingSec = remainingLockoutSeconds(until)
+            authFailure = RouterAuthException(
+                message = formatLockoutMessage(remainingSec),
+                isLockout = true,
+                lockingTimeSeconds = remainingSec,
+            )
+            return
+        }
+        authFailure = null
+    }
+
+    /** Scopes a snapshot read so at most one re-login attempt runs across all sections. */
+    internal suspend fun <T> withSnapshotReloginBudget(block: suspend () -> T): T {
+        inSnapshot = true
+        snapshotReloginUsed = false
+        return try {
+            block()
+        } finally {
+            inSnapshot = false
+            snapshotReloginUsed = false
+        }
+    }
+
     // ------------------------------------------------------------------ login
 
     suspend fun ensureLoggedIn(): Unit = withContext(Dispatchers.IO) {
+        throwIfAuthLatched()
         if (loggedIn) return@withContext
         authMutex.withLock {
+            throwIfAuthLatched()
             if (loggedIn) return@withLock
             loginLocked()
         }
+    }
+
+    private fun activeLockoutDeadlineMs(): Long {
+        val now = nowMsProvider()
+        val until = gatewayLockoutDeadlinesMs[gatewayKey] ?: return 0L
+        if (until <= now) {
+            gatewayLockoutDeadlinesMs.remove(gatewayKey, until)
+            return 0L
+        }
+        return until
+    }
+
+    private fun remainingLockoutSeconds(deadlineMs: Long): Int =
+        ((deadlineMs - nowMsProvider() + 999L) / 1000L).toInt().coerceAtLeast(1)
+
+    private fun throwIfAuthLatched() {
+        val until = activeLockoutDeadlineMs()
+        if (until > 0L) {
+            val remainingSec = remainingLockoutSeconds(until)
+            throw RouterAuthException(
+                message = formatLockoutMessage(remainingSec),
+                isLockout = true,
+                lockingTimeSeconds = remainingSec,
+            )
+        }
+        val failure = authFailure ?: return
+        throw failure
     }
 
     private fun loginLocked() {
@@ -154,16 +235,30 @@ class ZteRouterSession(
         if (lockingTime > 0) {
             loggedIn = false
             lastSessToken = null
-            throw IOException("الراوتر مقفل مؤقتًا بسبب محاولات دخول متكررة. انتظر قليلًا ثم حاول مرة واحدة.")
+            val ex = RouterAuthException(
+                message = formatLockoutMessage(lockingTime),
+                isLockout = true,
+                lockingTimeSeconds = lockingTime,
+            )
+            gatewayLockoutDeadlinesMs[gatewayKey] = nowMsProvider() + lockingTime * 1000L
+            authFailure = ex
+            throw ex
         }
         val errType = resp["loginErrType"]?.trim().orEmpty()
         val newToken = resp["sess_token"]?.takeIf { it.isNotBlank() }
         if (newToken == null || errType.isNotEmpty()) {
             loggedIn = false
             lastSessToken = null
-            // Exactly one attempt: wrong credentials are never resubmitted.
-            throw IOException("اسم المستخدم أو كلمة سر الراوتر غير صحيحة.")
+            // Exactly one attempt: wrong credentials are never resubmitted until explicit user action.
+            val ex = RouterAuthException(
+                message = "اسم المستخدم أو كلمة سر الراوتر غير صحيحة.",
+                isLockout = false,
+            )
+            authFailure = ex
+            throw ex
         }
+        gatewayLockoutDeadlinesMs.remove(gatewayKey)
+        authFailure = null
         lastSessToken = newToken
         loggedIn = true
         loginGeneration++
@@ -212,27 +307,58 @@ class ZteRouterSession(
                 throw IOException("انتهت جلسة الراوتر وتعذر استعادتها. أعد فتح التطبيق وحاول مجددًا.")
             }
             val retryBody = httpGet(menuDataPath(dataTag))
-            if (ZteH188aParser.isSessionExpiredResponse(retryBody, expectXmlParams = true)) {
-                throw IOException("انتهت جلسة الراوتر وتعذر استعادتها. أعد فتح التطبيق وحاول مجددًا.")
-            }
-            if (retryBody.isBlank()) {
-                throw IOException("أعاد الراوتر استجابة فارغة غير متوقعة.")
-            }
-            return@withContext retryBody
+            return@withContext validateReadBody(
+                body = retryBody,
+                allowRelogin = false,
+                generationAtStart = generationAtStart,
+                viewTag = viewTag,
+                dataTag = dataTag,
+            )
         }
-        var body = httpGet(menuDataPath(dataTag))
-        if (ZteH188aParser.isSessionExpiredResponse(body, expectXmlParams = true)) {
-            reloginOnceIfGenerationUnchanged(generationAtStart)
-            fetchViewPage(viewTag)
-            body = httpGet(menuDataPath(dataTag))
-            if (ZteH188aParser.isSessionExpiredResponse(body, expectXmlParams = true)) {
-                throw IOException("انتهت جلسة الراوتر وتعذر استعادتها. أعد فتح التطبيق وحاول مجددًا.")
-            }
-        }
+        val body = httpGet(menuDataPath(dataTag))
+        validateReadBody(
+            body = body,
+            allowRelogin = true,
+            generationAtStart = generationAtStart,
+            viewTag = viewTag,
+            dataTag = dataTag,
+        )
+    }
+
+    private suspend fun validateReadBody(
+        body: String,
+        allowRelogin: Boolean,
+        generationAtStart: Long,
+        viewTag: String,
+        dataTag: String,
+    ): String {
         if (body.isBlank()) {
             throw IOException("أعاد الراوتر استجابة فارغة غير متوقعة.")
         }
-        body
+        return when (val readError = ZteH188aParser.extractReadError(body)) {
+            null, is ZteH188aParser.ActionResult.Success -> body
+            is ZteH188aParser.ActionResult.Error -> throw IOException(readError.message)
+            is ZteH188aParser.ActionResult.SessionExpired -> {
+                if (!allowRelogin) {
+                    throw IOException("انتهت جلسة الراوتر وتعذر استعادتها. أعد فتح التطبيق وحاول مجددًا.")
+                }
+                reloginOnceIfGenerationUnchanged(generationAtStart)
+                val retryViewPage = fetchViewPage(viewTag)
+                if (ZteH188aParser.isSessionExpiredResponse(retryViewPage, expectXmlParams = false)) {
+                    throw IOException("انتهت جلسة الراوتر وتعذر استعادتها. أعد فتح التطبيق وحاول مجددًا.")
+                }
+                val retryBody = httpGet(menuDataPath(dataTag))
+                if (retryBody.isBlank()) {
+                    throw IOException("أعاد الراوتر استجابة فارغة غير متوقعة.")
+                }
+                when (val retryError = ZteH188aParser.extractReadError(retryBody)) {
+                    null, is ZteH188aParser.ActionResult.Success -> retryBody
+                    is ZteH188aParser.ActionResult.Error -> throw IOException(retryError.message)
+                    is ZteH188aParser.ActionResult.SessionExpired ->
+                        throw IOException("انتهت جلسة الراوتر وتعذر استعادتها. أعد فتح التطبيق وحاول مجددًا.")
+                }
+            }
+        }
     }
 
     /**
@@ -315,7 +441,16 @@ class ZteRouterSession(
 
     private suspend fun reloginOnceIfGenerationUnchanged(generationAtStart: Long) {
         authMutex.withLock {
+            throwIfAuthLatched()
             if (loginGeneration == generationAtStart) {
+                if (inSnapshot && snapshotReloginUsed) {
+                    throw RouterAuthException(
+                        message = "انتهت جلسة الراوتر مجددًا بعد إعادة تسجيل الدخول. تم إيقاف بقية القراءة لتجنب قفل الحساب.",
+                    )
+                }
+                if (inSnapshot) {
+                    snapshotReloginUsed = true
+                }
                 loggedIn = false
                 loginLocked()
             }
@@ -560,6 +695,41 @@ class ZteRouterSession(
         private const val READ_TIMEOUT_MS = 10_000
         private const val MAX_RESPONSE_BYTES = 2 * 1024 * 1024
         private const val MAX_REDIRECTS = 2
+
+        /**
+         * In-memory per-gateway lockout deadlines shared across all session
+         * instances so rebuildClient() and draft connection tests still honor
+         * an active router-reported lockingTime.
+         */
+        private val gatewayLockoutDeadlinesMs = ConcurrentHashMap<String, Long>()
+
+        private fun normalizeGatewayKey(baseUrl: String): String {
+            val uri = runCatching { URI(baseUrl.trim()) }.getOrNull()
+            val host = uri?.host?.trim()?.lowercase(java.util.Locale.US).orEmpty()
+            val port = when {
+                uri == null -> -1
+                uri.port != -1 -> uri.port
+                uri.scheme.equals("https", ignoreCase = true) -> 443
+                uri.scheme.equals("http", ignoreCase = true) -> 80
+                else -> -1
+            }
+            return when {
+                host.isEmpty() -> baseUrl.trim().trimEnd('/').lowercase(java.util.Locale.US)
+                port > 0 -> "$host:$port"
+                else -> host
+            }
+        }
+
+        internal fun clearGatewayLockoutForTest(baseUrl: String) {
+            gatewayLockoutDeadlinesMs.remove(normalizeGatewayKey(baseUrl))
+        }
+
+        internal fun formatLockoutMessage(seconds: Int): String =
+            if (seconds > 0) {
+                "الراوتر مقفل مؤقتًا بسبب محاولات دخول متكررة. انتظر $seconds ثانية ثم حاول مرة واحدة."
+            } else {
+                "الراوتر مقفل مؤقتًا بسبب محاولات دخول متكررة. انتظر قليلًا ثم حاول مرة واحدة."
+            }
 
         /**
          * Arabic error mapping. Includes the PR #1 port: a dedicated

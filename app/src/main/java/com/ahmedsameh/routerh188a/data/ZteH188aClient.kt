@@ -2,6 +2,7 @@ package com.ahmedsameh.routerh188a.data
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import java.io.IOException
@@ -24,6 +25,7 @@ class ZteH188aClient(
     pinSaver: (String) -> Unit = {},
     writesEnabledFlag: Boolean = false,
     sessionOverride: ZteRouterSession? = null,
+    private val snapshotTimeoutMs: Long = SNAPSHOT_OVERALL_TIMEOUT_MS,
 ) : RouterClient {
 
     private val cleanGatewayIp: String = gatewayIp.trim()
@@ -45,48 +47,104 @@ class ZteH188aClient(
         }
     }
 
+    /** Clears a latched auth failure on explicit user action (respects active router lockout timer). */
+    fun resetAuthFailure() {
+        session.resetAuthFailure()
+    }
+
     override suspend fun snapshot(): RouterSnapshot = withContext(Dispatchers.IO) {
         session.serialized {
-            withTimeout(SNAPSHOT_OVERALL_TIMEOUT_MS) {
-                val info = requireSupportedInfo()
-                session.ensureLoggedIn()
-                val sectionErrors = mutableMapOf<String, String>()
+            session.withSnapshotReloginBudget {
+                val sectionErrors = linkedMapOf<String, String>()
+                val sectionStates = linkedMapOf(
+                    "dsl" to SectionState.UNKNOWN,
+                    "wanConfig" to SectionState.UNKNOWN,
+                    "wifi_status" to SectionState.UNKNOWN,
+                    "wifi_radio" to SectionState.UNKNOWN,
+                    "devices" to SectionState.UNKNOWN,
+                    "dns" to SectionState.UNKNOWN,
+                )
 
-                suspend fun section(key: String, block: suspend () -> String): String? =
-                    try {
-                        block()
+                var info: Map<String, String> = emptyMap()
+                var dslXml: String? = null
+                var wanCfgXml: String? = null
+                var wifiXml: String? = null
+                var radioXml: String? = null
+                var devicesXml: String? = null
+                var dhcpXml: String? = null
+                var currentSectionKey: String? = null
+                var timedOut = false
+
+                suspend fun section(key: String, block: suspend () -> String): String? {
+                    currentSectionKey = key
+                    return try {
+                        val value = block()
+                        sectionStates[key] = SectionState.LOADED
+                        value
+                    } catch (e: ZteRouterSession.RouterAuthException) {
+                        sectionStates[key] = SectionState.FAILED
+                        throw e
+                    } catch (e: TimeoutCancellationException) {
+                        sectionStates[key] = SectionState.FAILED
+                        sectionErrors[key] = formatSnapshotTimeoutMessage(snapshotTimeoutMs)
+                        throw e
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
+                        sectionStates[key] = SectionState.FAILED
                         sectionErrors[key] = describeNetworkError(e, cleanGatewayIp)
                         null
+                    } finally {
+                        currentSectionKey = null
                     }
+                }
 
-                // Sequential on purpose: the router Lua httpd handles one
-                // slow page at a time; parallelism caused session drops.
-                val dslXml = section("dsl") {
-                    session.fetchSection("dslWanStatus", "dsl_interface_status_lua.lua")
-                }
-                val wanCfgXml = section("wanConfig") {
-                    session.fetchSection("wan_dsluser_config", "wan_dsluser_config_lua.lua")
-                }
-                val wifiXml = section("wifi_status") {
-                    session.fetchSection("wlanBasic", "wlan_status_lua.lua")
-                }
-                val radioXml = section("wifi_radio") {
-                    session.fetchSection("wlanBasic", "wlan_basiconoff_lua.lua")
-                }
-                val devicesXml = section("devices") {
-                    session.fetchSection("localNetStatus", "dhcp4s_dhcphostinfo_m.lua")
-                }
-                val dhcpXml = section("dns") {
-                    session.fetchSection("lanMgrIpv4", "dhcp4s_dhcpbasiccfg_lua.lua")
+                try {
+                    withTimeout(snapshotTimeoutMs) {
+                        info = requireSupportedInfo()
+                        session.ensureLoggedIn()
+
+                        // Sequential on purpose: the router Lua httpd handles one
+                        // slow page at a time; parallelism caused session drops.
+                        dslXml = section("dsl") {
+                            session.fetchSection("dslWanStatus", "dsl_interface_status_lua.lua")
+                        }
+                        wanCfgXml = section("wanConfig") {
+                            session.fetchSection("wan_dsluser_config", "wan_dsluser_config_lua.lua")
+                        }
+                        wifiXml = section("wifi_status") {
+                            session.fetchSection("wlanBasic", "wlan_status_lua.lua")
+                        }
+                        radioXml = section("wifi_radio") {
+                            session.fetchSection("wlanBasic", "wlan_basiconoff_lua.lua")
+                        }
+                        devicesXml = section("devices") {
+                            session.fetchSection("localNetStatus", "dhcp4s_dhcphostinfo_m.lua")
+                        }
+                        dhcpXml = section("dns") {
+                            session.fetchSection("lanMgrIpv4", "dhcp4s_dhcpbasiccfg_lua.lua")
+                        }
+                    }
+                } catch (_: TimeoutCancellationException) {
+                    timedOut = true
+                    val timeoutMessage = formatSnapshotTimeoutMessage(snapshotTimeoutMs)
+                    currentSectionKey?.let { key ->
+                        if (sectionStates[key] != SectionState.LOADED) {
+                            sectionStates[key] = SectionState.FAILED
+                            sectionErrors[key] = timeoutMessage
+                        }
+                    }
+                    sectionErrors[TIMEOUT_SECTION_KEY] = timeoutMessage
                 }
 
                 val loaded = listOf(dslXml, wifiXml, devicesXml, dhcpXml).count { it != null }
                 if (loaded == 0) {
-                    val first = sectionErrors.values.firstOrNull()
-                        ?: "تعذر قراءة أي بيانات من الراوتر."
+                    val first = if (timedOut) {
+                        formatSnapshotTimeoutMessage(snapshotTimeoutMs)
+                    } else {
+                        sectionErrors.values.firstOrNull()
+                            ?: "تعذر قراءة أي بيانات من الراوتر."
+                    }
                     throw IOException(first)
                 }
 
@@ -94,7 +152,7 @@ class ZteH188aClient(
                 val status = ZteH188aParser.parseStatus(info, cleanGatewayIp, dslRawStatus)
                 val dsl = if (dslXml != null) {
                     ZteH188aParser.parseDslInfo(
-                        dslXml,
+                        dslXml!!,
                         wanCfgXml?.let { ZteH188aParser.parseXdslMode(it) },
                     )
                 } else {
@@ -117,7 +175,7 @@ class ZteH188aClient(
                     )
                 }
                 val wifi = if (wifiXml != null) {
-                    ZteH188aParser.parseWifiSettings(wifiXml, radioXml.orEmpty())
+                    ZteH188aParser.parseWifiSettings(wifiXml!!, radioXml.orEmpty())
                 } else {
                     WifiSettings(ssid = "--", band = "--", enabled = false)
                 }
@@ -133,6 +191,7 @@ class ZteH188aClient(
                     secondaryDns = dnsInfo?.secondary ?: "--",
                     dnsSource = dnsInfo?.source,
                     sectionErrors = sectionErrors.toMap(),
+                    sectionStates = sectionStates.toMap(),
                 )
             }
         }
@@ -331,7 +390,13 @@ class ZteH188aClient(
     }
 
     companion object {
-        private const val SNAPSHOT_OVERALL_TIMEOUT_MS = 90_000L
+        const val SNAPSHOT_OVERALL_TIMEOUT_MS = 90_000L
+        const val TIMEOUT_SECTION_KEY = "timeout"
+
+        fun formatSnapshotTimeoutMessage(timeoutMs: Long = SNAPSHOT_OVERALL_TIMEOUT_MS): String {
+            val seconds = (timeoutMs / 1000L).coerceAtLeast(1L)
+            return "انتهت مهلة قراءة بيانات الراوتر ($seconds ثانية)."
+        }
 
         const val UNSUPPORTED_MESSAGE =
             "هذا التطبيق يدعم راوتر Vodafone ZTE ZXHN H188A بفيرموير H188A V2.1.1P9N3_VDF فقط. " +
@@ -366,6 +431,8 @@ class ZteH188aClient(
             username: String,
             password: String,
             writesEnabled: Boolean = false,
+            snapshotTimeoutMs: Long = SNAPSHOT_OVERALL_TIMEOUT_MS,
+            nowMsProvider: () -> Long = { System.currentTimeMillis() },
         ): ZteH188aClient {
             val host = java.net.URI(baseUrl.trim()).host
             require(host == "127.0.0.1" || host == "localhost") {
@@ -376,6 +443,7 @@ class ZteH188aClient(
                 username = username,
                 passwordProvider = { password },
                 enforcePinning = false,
+                nowMsProvider = nowMsProvider,
             )
             return ZteH188aClient(
                 gatewayIp = "127.0.0.1",
@@ -383,6 +451,7 @@ class ZteH188aClient(
                 passwordProvider = { password },
                 writesEnabledFlag = writesEnabled,
                 sessionOverride = session,
+                snapshotTimeoutMs = snapshotTimeoutMs,
             )
         }
     }

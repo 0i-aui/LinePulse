@@ -61,6 +61,8 @@ class FakeRouterServerTest {
     @Volatile private var lastCheckHeader: String? = null
 
     @Volatile private var lockout = false
+    @Volatile private var lockoutAfterFirstLogin = false
+    @Volatile private var lockoutSeconds = 30
     @Volatile private var ignoreDnsWrites = false
     @Volatile private var refuseClearingSecondaryDns = false
     @Volatile private var dhcpInstId = "DEV.DHCP"
@@ -76,6 +78,8 @@ class FakeRouterServerTest {
     @Volatile private var clearingCookieHeader = "sess=; Max-Age=0; Path=/"
     @Volatile private var lastCookieHeaderAfterClear: String? = null
     @Volatile private var sawDslRequestAfterClear = false
+    @Volatile private var customMenuDataResponses: Map<String, String> = emptyMap()
+    @Volatile private var menuDataDelaysMs: Map<String, Long> = emptyMap()
     private var expiredOnce = false
     private var expiredViewOnce = false
 
@@ -104,6 +108,7 @@ class FakeRouterServerTest {
     @After
     fun tearDown() {
         serverRunning = false
+        ZteRouterSession.clearGatewayLockoutForTest(baseUrl)
         runCatching { serverSocket.close() }
     }
 
@@ -274,15 +279,15 @@ class FakeRouterServerTest {
                 type == "loginData" && tag == "login_token" ->
                     respond("<ajax_response_xml_root>$loginToken</ajax_response_xml_root>")
                 type == "loginData" && tag == "login_entry" && method == "POST" -> {
-                    loginPosts.incrementAndGet()
+                    val attemptNumber = loginPosts.incrementAndGet()
                     val form = parseForm(req.body)
                     val expectedHash = ZteH188aParser.sha256Hex(correctPassword + loginToken)
                     val ok = form["Password"] == expectedHash &&
                         form["_sessionTOKEN"] == preLoginToken &&
                         form["action"] == "login"
-                    if (lockout) {
+                    if (lockout || (lockoutAfterFirstLogin && attemptNumber >= 2)) {
                         respond(
-                            """{"lockingTime":30,"sess_token":"","loginErrType":"lock"}""",
+                            """{"lockingTime":$lockoutSeconds,"sess_token":"","loginErrType":"lock"}""",
                             "application/json",
                         )
                     } else if (ok) {
@@ -349,6 +354,12 @@ class FakeRouterServerTest {
                 "<html><input name=\"Frm_Password\" type=\"password\"></html>",
                 "text/html; charset=utf-8",
             )
+        }
+        menuDataDelaysMs[tag]?.let { delayMs ->
+            Thread.sleep(delayMs)
+        }
+        customMenuDataResponses[tag]?.let { customBody ->
+            return respond(customBody)
         }
         if (returnBlankDsl && tag == "dsl_interface_status_lua.lua") {
             return respond("")
@@ -668,6 +679,199 @@ class FakeRouterServerTest {
 
         val second = c.snapshot()
         assertEquals("FakeHome", second.wifi.ssid)
+        assertEquals(2, loginPosts.get())
+    }
+
+    @Test
+    fun c02_wrongPasswordAcrossThreeSnapshots_sendsOnlyOneLoginPost() = runBlocking {
+        val c = client(password = "wrong-pass")
+        repeat(3) {
+            val res = runCatching { c.snapshot() }
+            assertTrue("Expected auth failure", res.isFailure)
+        }
+        assertEquals(1, loginPosts.get())
+    }
+
+    @Test
+    fun c02_lockoutAcrossMultipleSnapshots_sendsOnlyOneLoginPost() = runBlocking {
+        lockout = true
+        lockoutSeconds = 30
+        val c = client()
+        repeat(3) {
+            val res = runCatching { c.snapshot() }
+            assertTrue("Expected lockout failure", res.isFailure)
+            assertTrue(res.exceptionOrNull()!!.message!!.contains("مقفل"))
+        }
+        assertEquals(1, loginPosts.get())
+    }
+
+    @Test
+    fun c03_sessionExpiryFollowedByLockout_abortsAndSendsAtMostTwoLoginPosts() = runBlocking {
+        expireFirstDataTag = "dsl_interface_status_lua.lua"
+        lockoutAfterFirstLogin = true
+        val res = runCatching { client().snapshot() }
+        assertTrue("Expected auth failure after expiry+lockout", res.isFailure)
+        assertTrue(
+            "Expected at most 2 login POSTs, got ${loginPosts.get()}",
+            loginPosts.get() <= 2,
+        )
+    }
+
+    @Test
+    fun c05_readWithDirectIfErrorIdTag_recordedAsSectionError() = runBlocking {
+        customMenuDataResponses = mapOf(
+            "dhcp4s_dhcphostinfo_m.lua" to "<ajax_response_xml_root><IF_ERRORID>-1</IF_ERRORID></ajax_response_xml_root>",
+        )
+        val snap = client().snapshot()
+        assertTrue(
+            "Expected devices section error for direct IF_ERRORID=-1",
+            snap.sectionErrors.containsKey("devices"),
+        )
+    }
+
+    @Test
+    fun c05_readWithParaNameSessionTimeout_triggersReloginInsteadOfEmptyDevices() = runBlocking {
+        val timeoutBody = "<ajax_response_xml_root><Instance>" +
+            "<ParaName>IF_ERRORID</ParaName><ParaValue>-1</ParaValue>" +
+            "<ParaName>IF_ERRORSTR</ParaName><ParaValue>SessionTimeout</ParaValue>" +
+            "</Instance></ajax_response_xml_root>"
+        customMenuDataResponses = mapOf("dhcp4s_dhcphostinfo_m.lua" to timeoutBody)
+        val snap = client().snapshot()
+        assertEquals("Expected initial login + 1 re-login", 2, loginPosts.get())
+        assertTrue("Expected devices section error after persistent SessionTimeout", snap.sectionErrors.containsKey("devices"))
+        assertEquals(com.ahmedsameh.routerh188a.data.SectionState.FAILED, snap.sectionState("devices"))
+    }
+
+    @Test
+    fun c02_lockoutTimer_honorsLockingTimeEvenAcrossManualReset() = runBlocking {
+        lockout = true
+        lockoutSeconds = 30
+        var nowMs = 1_000_000L
+        val c = ZteH188aClient.forTest(
+            baseUrl = baseUrl,
+            username = "vodafone",
+            password = correctPassword,
+            nowMsProvider = { nowMs },
+        )
+        val first = runCatching { c.snapshot() }
+        assertTrue(first.isFailure)
+        assertTrue(first.exceptionOrNull()!!.message!!.contains("30 ثانية"))
+        assertEquals(1, loginPosts.get())
+
+        // User retries after only 10 seconds: lockout must still hold (no POST).
+        nowMs += 10_000L
+        c.resetAuthFailure()
+        val duringLockout = runCatching { c.snapshot() }
+        assertTrue(duringLockout.isFailure)
+        assertTrue(duringLockout.exceptionOrNull()!!.message!!.contains("20 ثانية"))
+        assertEquals(1, loginPosts.get())
+
+        // After lockingTime expires and user explicitly retries, allow one attempt.
+        nowMs += 25_000L
+        lockout = false
+        c.resetAuthFailure()
+        val afterLockout = c.snapshot()
+        assertEquals("FakeHome", afterLockout.wifi.ssid)
+        assertEquals(2, loginPosts.get())
+    }
+
+    @Test
+    fun c03_multipleExpiredSectionsInOneSnapshot_reloginAtMostOnce() = runBlocking {
+        val timeoutBody = "<ajax_response_xml_root>" +
+            "<IF_ERRORID>-1</IF_ERRORID><IF_ERRORSTR>SessionTimeout</IF_ERRORSTR>" +
+            "</ajax_response_xml_root>"
+        customMenuDataResponses = mapOf(
+            "dsl_interface_status_lua.lua" to timeoutBody,
+            "wlan_status_lua.lua" to timeoutBody,
+        )
+        val res = runCatching { client().snapshot() }
+        // First section fails after 1 re-login; second section hits snapshot budget and aborts without a 3rd login POST.
+        assertTrue("Expected snapshot to fail or abort on repeated expiry", res.isFailure || loginPosts.get() <= 2)
+        assertTrue("Expected at most 2 login POSTs, got ${loginPosts.get()}", loginPosts.get() <= 2)
+    }
+
+    @Test
+    fun c04_snapshotTimeoutAfterFirstSection_preservesLoadedAndReportsArabicTimeout() = runBlocking {
+        menuDataDelaysMs = mapOf("wan_dsluser_config_lua.lua" to 250L)
+        val c = ZteH188aClient.forTest(
+            baseUrl = baseUrl,
+            username = "vodafone",
+            password = correctPassword,
+            snapshotTimeoutMs = 120L,
+        )
+        val snap = c.snapshot()
+        assertEquals(com.ahmedsameh.routerh188a.data.SectionState.LOADED, snap.sectionState("dsl"))
+        assertEquals(com.ahmedsameh.routerh188a.data.SectionState.FAILED, snap.sectionState("wanConfig"))
+        assertEquals(com.ahmedsameh.routerh188a.data.SectionState.UNKNOWN, snap.sectionState("wifi_status"))
+        assertEquals(com.ahmedsameh.routerh188a.data.SectionState.UNKNOWN, snap.sectionState("devices"))
+        assertTrue(snap.sectionErrors["timeout"].orEmpty().contains("انتهت مهلة"))
+    }
+
+    @Test
+    fun c04_snapshotTimeoutBeforeAnyCoreSection_throwsIoExceptionNotTimeoutCancellation() = runBlocking {
+        menuDataDelaysMs = mapOf("dsl_interface_status_lua.lua" to 250L)
+        val c = ZteH188aClient.forTest(
+            baseUrl = baseUrl,
+            username = "vodafone",
+            password = correctPassword,
+            snapshotTimeoutMs = 120L,
+        )
+        val res = runCatching { c.snapshot() }
+        assertTrue(res.isFailure)
+        val err = res.exceptionOrNull()!!
+        assertFalse("Must not leak TimeoutCancellationException", err is kotlinx.coroutines.TimeoutCancellationException)
+        assertTrue(err is java.io.IOException)
+        assertTrue(err.message.orEmpty().contains("انتهت مهلة"))
+    }
+
+    @Test
+    fun c06_snapshotPopulatesSectionStatesForLoadedAndFailedSections() = runBlocking {
+        customMenuDataResponses = mapOf(
+            "wlan_status_lua.lua" to "<ajax_response_xml_root><IF_ERRORID>-1</IF_ERRORID></ajax_response_xml_root>",
+            "dhcp4s_dhcphostinfo_m.lua" to "<ajax_response_xml_root><IF_ERRORID>5</IF_ERRORID></ajax_response_xml_root>",
+        )
+        val snap = client().snapshot()
+        assertEquals(com.ahmedsameh.routerh188a.data.SectionState.LOADED, snap.sectionState("dsl"))
+        assertEquals(com.ahmedsameh.routerh188a.data.SectionState.FAILED, snap.sectionState("wifi_status"))
+        assertEquals(com.ahmedsameh.routerh188a.data.SectionState.FAILED, snap.sectionState("devices"))
+        assertEquals(com.ahmedsameh.routerh188a.data.SectionState.LOADED, snap.sectionState("dns"))
+    }
+
+    @Test
+    fun c02_lockoutDeadline_persistsAcrossTwoClientInstancesForSameGateway() = runBlocking {
+        lockout = true
+        lockoutSeconds = 30
+        var nowMs = 2_000_000L
+
+        val firstClient = ZteH188aClient.forTest(
+            baseUrl = baseUrl,
+            username = "vodafone",
+            password = correctPassword,
+            nowMsProvider = { nowMs },
+        )
+        val firstResult = runCatching { firstClient.snapshot() }
+        assertTrue(firstResult.isFailure)
+        assertTrue(firstResult.exceptionOrNull()!!.message!!.contains("30 ثانية"))
+        assertEquals(1, loginPosts.get())
+
+        // Simulate rebuildClient / connection-test client creating a brand-new instance for the same gateway.
+        nowMs += 10_000L
+        val secondClient = ZteH188aClient.forTest(
+            baseUrl = baseUrl,
+            username = "vodafone",
+            password = correctPassword,
+            nowMsProvider = { nowMs },
+        )
+        val duringLockout = secondClient.testConnection()
+        assertTrue(duringLockout.isFailure)
+        assertTrue(duringLockout.exceptionOrNull()!!.message!!.contains("20 ثانية"))
+        assertEquals("Second client must honor shared gateway lockingTime without sending a login POST", 1, loginPosts.get())
+
+        // After lockingTime expires, the second client is allowed one attempt.
+        nowMs += 25_000L
+        lockout = false
+        val afterLockout = secondClient.testConnection()
+        assertTrue(afterLockout.isSuccess)
         assertEquals(2, loginPosts.get())
     }
 }

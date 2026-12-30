@@ -60,9 +60,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.ahmedsameh.routerh188a.data.RouterSnapshot
+import com.ahmedsameh.routerh188a.data.SectionState
+import com.ahmedsameh.routerh188a.data.ZteH188aClient
 import com.ahmedsameh.routerh188a.data.ZteH188aParser
 import com.ahmedsameh.routerh188a.ui.JetBrainsMonoFontFamily
 import com.ahmedsameh.routerh188a.ui.LocalRouterColors
+import com.ahmedsameh.routerh188a.ui.SectionStateLabels
 import com.ahmedsameh.routerh188a.ui.components.AlertBanner
 import com.ahmedsameh.routerh188a.ui.components.ElevatedSectionCard
 import com.ahmedsameh.routerh188a.ui.components.InfoRow
@@ -190,25 +193,25 @@ fun OverviewTab(
 
         val data = snapshot ?: return@LazyColumn
 
-        if (data.sectionErrors.isNotEmpty()) {
+        val dslState = data.sectionState("dsl")
+        val wifiState = data.sectionState("wifi_status")
+        val radioState = data.sectionState("wifi_radio")
+        val devicesState = data.sectionState("devices")
+        val dnsState = data.sectionState("dns")
+        val failedKeys = (data.sectionErrors.keys - ZteH188aClient.TIMEOUT_SECTION_KEY).toList()
+        val unknownKeys = data.sectionStates.filterValues { it == SectionState.UNKNOWN }.keys.toList()
+        val timeoutMessage = data.sectionErrors[ZteH188aClient.TIMEOUT_SECTION_KEY]
+
+        if (data.sectionErrors.isNotEmpty() || unknownKeys.isNotEmpty()) {
             item(key = "partial_errors") {
-                val labels = data.sectionErrors.keys.joinToString("، ") { key ->
-                    when (key) {
-                        "status" -> "حالة الجهاز"
-                        "wan", "wanConfig" -> "بيانات WAN"
-                        "dsl" -> "خط DSL"
-                        "wifi", "wifi_status" -> "حالة الواي فاي"
-                        "wifi_radio" -> "راديو الواي فاي"
-                        "devices" -> "الأجهزة"
-                        "dns" -> "DNS"
-                        "mac_filter" -> "قائمة الحظر"
-                        else -> key
-                    }
-                }
                 AlertBanner(
                     icon = Icons.Rounded.Warning,
-                    title = "تحميل جزئي للبيانات",
-                    message = "تعذر قراءة بعض الأقسام من الراوتر: $labels. باقي البيانات المعروضة حقيقية من آخر قراءة.",
+                    title = if (timeoutMessage != null) "انتهت مهلة القراءة جزئيًا" else "تحميل جزئي للبيانات",
+                    message = SectionStateLabels.formatPartialBannerMessage(
+                        failedKeys = failedKeys,
+                        unknownKeys = unknownKeys,
+                        timeoutMessage = timeoutMessage,
+                    ),
                     containerColor = ext.warningContainer,
                     contentColor = ext.onWarningContainer,
                 )
@@ -300,7 +303,19 @@ fun OverviewTab(
                 },
             ) {
                 val absent = RouterSnapshot.ABSENT_VALUE
-                InfoRow("حالة الخط", data.dsl.lineStatus, ltrValue = true)
+                if (dslState != SectionState.LOADED) {
+                    Text(
+                        text = if (dslState == SectionState.FAILED) {
+                            "تعذرت قراءة بيانات خط DSL من الراوتر."
+                        } else {
+                            "لم تُقرأ بيانات خط DSL من الراوتر."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ext.warning,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                }
+                InfoRow("حالة الخط", SectionStateLabels.formatValueOrState(dslState, data.dsl.lineStatus), ltrValue = dslState == SectionState.LOADED)
                 InfoRow(
                     "سرعة التنزيل الحالية",
                     if (data.dsl.hasDownstreamRate) "${data.dsl.downstreamMbps} Mb/s" else absent,
@@ -353,7 +368,11 @@ fun OverviewTab(
                 title = "ملخص الشبكة",
                 icon = Icons.Rounded.DataUsage,
             ) {
-                val ssid24Display = if (hideSensitiveInfo) ZteH188aParser.maskSsid(data.wifi.ssid) else data.wifi.ssid
+                val ssid24Display = SectionStateLabels.formatValueOrState(
+                    wifiState,
+                    if (hideSensitiveInfo) ZteH188aParser.maskSsid(data.wifi.ssid) else data.wifi.ssid,
+                )
+                val devicesCountDisplay = SectionStateLabels.formatDevicesCountLabel(devicesState, onlineCount)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -368,7 +387,7 @@ fun OverviewTab(
                     MiniSummaryTile(
                         icon = Icons.Rounded.Devices,
                         label = "الأجهزة المتصلة",
-                        value = "$onlineCount",
+                        value = devicesCountDisplay,
                         onClick = onOpenDevices,
                         modifier = Modifier.weight(1f),
                     )
@@ -376,14 +395,20 @@ fun OverviewTab(
                 Spacer(Modifier.height(10.dp))
                 data.wifi.ssid5g?.let { ssid5 ->
                     val ssid5Display = if (hideSensitiveInfo) ZteH188aParser.maskSsid(ssid5) else ssid5
+                    val value5g = when {
+                        wifiState != SectionState.LOADED -> SectionStateLabels.formatValueOrState(wifiState, ssid5Display)
+                        radioState != SectionState.LOADED -> "$ssid5Display (حالة التشغيل غير مؤكدة)"
+                        data.wifi.enabled5g -> ssid5Display
+                        else -> "$ssid5Display (معطلة)"
+                    }
                     InfoRow(
                         "شبكة 5 GHz",
-                        if (data.wifi.enabled5g) ssid5Display else "$ssid5Display (معطلة)",
-                        ltrValue = true,
+                        value5g,
+                        ltrValue = wifiState == SectionState.LOADED && radioState == SectionState.LOADED,
                     )
                 }
-                InfoRow("DNS الأساسي", data.primaryDns, ltrValue = true)
-                InfoRow("DNS الاحتياطي", data.secondaryDns, ltrValue = true)
+                InfoRow("DNS الأساسي", SectionStateLabels.formatValueOrState(dnsState, data.primaryDns), ltrValue = dnsState == SectionState.LOADED)
+                InfoRow("DNS الاحتياطي", SectionStateLabels.formatValueOrState(dnsState, data.secondaryDns), ltrValue = dnsState == SectionState.LOADED)
             }
         }
 

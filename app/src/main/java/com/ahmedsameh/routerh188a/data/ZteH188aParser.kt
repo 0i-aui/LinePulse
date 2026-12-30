@@ -49,6 +49,16 @@ object ZteH188aParser {
         RegexOption.IGNORE_CASE,
     )
 
+    private val directErrorIdRegex = Regex(
+        """<IF_ERRORID(?:\s[^>]*)?>\s*([^<]*?)\s*</IF_ERRORID>""",
+        setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE),
+    )
+
+    private val directErrorStrRegex = Regex(
+        """<IF_ERRORSTR(?:\s[^>]*)?>\s*([^<]*?)\s*</IF_ERRORSTR>""",
+        setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE),
+    )
+
     // _sessionTmpToken = "\x33\x36..." (hex-escaped numeric token in page JS)
     private val sessionTmpEscapedRegex = Regex("""_sessionTmpToken\s*=\s*"((?:\\x[0-9A-Fa-f]{2})+)" """.trim())
     private val sessionTmpPlainRegex = Regex("""_sessionTmpToken\s*=\s*"([^"]{4,64})"""")
@@ -177,6 +187,37 @@ object ZteH188aParser {
             errorId != null || errorStr.isNotEmpty() ->
                 ActionResult.Error(translateRouterError(errorStr.ifEmpty { "IF_ERRORID=$errorId" }))
             else -> ActionResult.Error("لم يرجع الراوتر تأكيدًا صريحًا لنجاح العملية.")
+        }
+    }
+
+    /**
+     * Checks a read (menuData GET) response for session expiry or any nonzero
+     * `IF_ERRORID` / session-expired `IF_ERRORSTR`, whether encoded as
+     * `<ParaName>/<ParaValue>` pairs or direct XML tags.
+     *
+     * This helper only turns read responses into failures/expiry signals and
+     * intentionally does NOT change how write success is accepted in [parseActionResult].
+     */
+    fun extractReadError(body: String): ActionResult? {
+        if (body.isBlank()) return null
+        if (isSessionExpiredResponse(body, expectXmlParams = true)) {
+            return ActionResult.SessionExpired
+        }
+        val flat = parseFlatParams(body)
+        val errorId = flat["IF_ERRORID"]?.trim()?.takeIf { it.isNotEmpty() }
+            ?: directErrorIdRegex.find(body)?.groupValues?.get(1)?.trim()?.takeIf { it.isNotEmpty() }
+                ?.let(::decodeXmlEntities)
+        val errorStr = flat["IF_ERRORSTR"]?.trim()?.takeIf { it.isNotEmpty() }
+            ?: directErrorStrRegex.find(body)?.groupValues?.get(1)?.trim()?.takeIf { it.isNotEmpty() }
+                ?.let(::decodeXmlEntities)
+                .orEmpty()
+        return when {
+            errorStr.contains("session", ignoreCase = true) ||
+                errorStr.contains("expired", ignoreCase = true) ||
+                errorStr.contains("timeout", ignoreCase = true) -> ActionResult.SessionExpired
+            errorId != null && errorId != "0" ->
+                ActionResult.Error(translateRouterError(errorStr.ifEmpty { "IF_ERRORID=$errorId" }))
+            else -> null
         }
     }
 
