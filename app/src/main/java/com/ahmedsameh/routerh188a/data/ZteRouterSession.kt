@@ -670,6 +670,11 @@ class ZteRouterSession(
         pinSaver(pin)
     }
 
+    /** Discards a held TOFU certificate pin when the firmware gate rejects or fails. */
+    fun discardPendingPin() {
+        pendingPin = null
+    }
+
     internal fun verifyServerPinForTest(chain: Array<out X509Certificate>) {
         PinningTrustManager().checkServerTrusted(chain, "RSA")
     }

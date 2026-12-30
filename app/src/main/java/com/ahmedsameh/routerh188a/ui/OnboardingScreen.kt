@@ -129,7 +129,7 @@ fun OnboardingScreen(
                     OnboardingPoint(
                         icon = Icons.Rounded.Security,
                         title = "اتصال محلي مباشر",
-                        subtitle = "لا خوادم وسيطة — جميع الطلبات تبقى داخل شبكة منزلك.",
+                        subtitle = "جميع اتصالات الراوتر تبقى داخل شبكتك المحلية. فحص زمن اتصال TCP الاختياري فقط يختبر 1.1.1.1 و8.8.8.8 و9.9.9.9 عند ضغطك على الزر.",
                     )
                     OnboardingPoint(
                         icon = Icons.Rounded.Lock,

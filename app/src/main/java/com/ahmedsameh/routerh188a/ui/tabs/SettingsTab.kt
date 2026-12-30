@@ -4,6 +4,7 @@ import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -60,6 +61,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -406,7 +408,16 @@ fun SettingsTab(
                 icon = Icons.Rounded.Fingerprint,
             ) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .toggleable(
+                            value = connectionSettings.requireLockForSensitiveActions,
+                            role = Role.Switch,
+                            onValueChange = { checked ->
+                                onSecurityOptionsChange(checked, connectionSettings.enableScreenProtection)
+                            },
+                        )
+                        .testTag("require_lock_switch"),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
@@ -424,15 +435,21 @@ fun SettingsTab(
                     }
                     Switch(
                         checked = connectionSettings.requireLockForSensitiveActions,
-                        onCheckedChange = { checked ->
-                            onSecurityOptionsChange(checked, connectionSettings.enableScreenProtection)
-                        },
-                        modifier = Modifier.testTag("require_lock_switch"),
+                        onCheckedChange = null,
                     )
                 }
                 Spacer(Modifier.height(10.dp))
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .toggleable(
+                            value = connectionSettings.enableScreenProtection,
+                            role = Role.Switch,
+                            onValueChange = { checked ->
+                                onSecurityOptionsChange(connectionSettings.requireLockForSensitiveActions, checked)
+                            },
+                        )
+                        .testTag("screen_protection_switch"),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
@@ -450,10 +467,7 @@ fun SettingsTab(
                     }
                     Switch(
                         checked = connectionSettings.enableScreenProtection,
-                        onCheckedChange = { checked ->
-                            onSecurityOptionsChange(connectionSettings.requireLockForSensitiveActions, checked)
-                        },
-                        modifier = Modifier.testTag("screen_protection_switch"),
+                        onCheckedChange = null,
                     )
                 }
             }

@@ -14,3 +14,5 @@ captures/
 .kotlin/
 *.keystore
 *.jks
+*.p12
+*.har

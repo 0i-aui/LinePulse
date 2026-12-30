@@ -44,6 +44,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -70,6 +72,7 @@ fun WifiTab(
     listState: LazyListState,
     isBusy: Boolean,
     writesEnabled: Boolean = false,
+    hideSensitiveInfo: Boolean = true,
     saveSuccessCount: Int,
     onCopiedMessage: (String) -> Unit,
     onSaveWifi: (WifiUpdate) -> Unit,
@@ -203,7 +206,9 @@ fun WifiTab(
                         checked = wifiEnabled,
                         onCheckedChange = { wifiEnabled = it },
                         enabled = writesEnabled && !isBusy,
-                        modifier = Modifier.testTag("wifi_24g_switch"),
+                        modifier = Modifier
+                            .semantics { contentDescription = "تشغيل شبكة واي فاي 2.4 GHz" }
+                            .testTag("wifi_24g_switch"),
                     )
                 },
             ) {
@@ -215,13 +220,16 @@ fun WifiTab(
 
                 Spacer(Modifier.height(12.dp))
 
+                val displayedSsid24 = if (hideSensitiveInfo) ZteH188aParser.maskSsid(ssid) else ssid
                 LtrTextField(
-                    value = ssid,
-                    onValueChange = { ssid = it },
+                    value = displayedSsid24,
+                    onValueChange = { if (!hideSensitiveInfo) ssid = it },
                     label = "اسم الشبكة (SSID)",
-                    enabled = writesEnabled && !isBusy,
+                    enabled = writesEnabled && !isBusy && !hideSensitiveInfo,
                     isError = !ssidValid,
-                    supportingText = if (!ssidValid) {
+                    supportingText = if (hideSensitiveInfo) {
+                        "اسم الشبكة مموّه — اضغط أيقونة الإظهار بالأعلى لعرضه"
+                    } else if (!ssidValid) {
                         "يجب أن يكون بين 1 و32 بايت UTF-8 (الحالي: $ssidBytes)"
                     } else {
                         "$ssidBytes / 32 بايت"
@@ -343,7 +351,9 @@ fun WifiTab(
                             checked = enabled5g,
                             onCheckedChange = { enabled5g = it },
                             enabled = writesEnabled && !isBusy,
-                            modifier = Modifier.testTag("wifi_5g_switch"),
+                            modifier = Modifier
+                                .semantics { contentDescription = "تشغيل شبكة واي فاي 5 GHz" }
+                                .testTag("wifi_5g_switch"),
                         )
                     },
                 ) {
@@ -356,13 +366,16 @@ fun WifiTab(
                     )
 
                     Spacer(Modifier.height(12.dp))
+                    val displayedSsid5g = if (hideSensitiveInfo) ZteH188aParser.maskSsid(ssid5g) else ssid5g
                     LtrTextField(
-                        value = ssid5g,
-                        onValueChange = { ssid5g = it },
+                        value = displayedSsid5g,
+                        onValueChange = { if (!hideSensitiveInfo) ssid5g = it },
                         label = "اسم شبكة 5 GHz",
-                        enabled = writesEnabled && !isBusy,
+                        enabled = writesEnabled && !isBusy && !hideSensitiveInfo,
                         isError = !ssid5gValid,
-                        supportingText = if (!ssid5gValid) {
+                        supportingText = if (hideSensitiveInfo) {
+                            "اسم الشبكة مموّه — اضغط أيقونة الإظهار بالأعلى لعرضه"
+                        } else if (!ssid5gValid) {
                             "يجب أن يكون بين 1 و32 بايت UTF-8 (الحالي: $ssid5gBytes)"
                         } else {
                             "$ssid5gBytes / 32 بايت"
@@ -406,8 +419,8 @@ fun WifiTab(
             item(key = "wifi_5g_unavailable") {
                 AlertBanner(
                     icon = Icons.Rounded.Info,
-                    title = "شبكة 5 GHz مخفية للأمان",
-                    message = "تعذر تحديد شبكة 5 GHz بدقة من استجابة الراوتر، لذلك تم عرض شبكة 2.4 GHz فقط لتجنب تعديل شبكة ضيوف بالخطأ.",
+                    title = "لا توجد بيانات لشبكة 5 GHz",
+                    message = "لم يُرجع الراوتر بيانات شبكة 5 GHz في الاستجابة الحالية، أو تعذر تمييزها عن الشبكات الأخرى، لذلك عُرضت شبكة 2.4 GHz فقط.",
                     containerColor = ext.warningContainer,
                     contentColor = ext.onWarningContainer,
                 )

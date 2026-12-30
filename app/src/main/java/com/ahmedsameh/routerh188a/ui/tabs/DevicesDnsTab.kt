@@ -2,7 +2,7 @@ package com.ahmedsameh.routerh188a.ui.tabs
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -60,6 +60,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -352,6 +354,7 @@ fun DevicesAndDnsTab(
                                 DnsPresetCard(
                                     preset = preset,
                                     selected = primaryDns.trim() == preset.primary,
+                                    enabled = writesEnabled && !isBusy,
                                     onClick = {
                                         primaryDns = preset.primary
                                         secondaryDns = preset.secondary
@@ -409,14 +412,14 @@ fun DevicesAndDnsTab(
             }
         }
 
-        // PING LATENCY DIAGNOSTICS
+        // TCP CONNECT LATENCY DIAGNOSTICS
         item(key = "ping_diagnostics") {
             ElevatedSectionCard(
-                title = "فحص الاستجابة (Ping)",
+                title = "فحص زمن اتصال TCP (منفذ 443)",
                 icon = Icons.Rounded.NetworkCheck,
             ) {
                 Text(
-                    text = "قياس زمن الوصول للراوتر وخوادم DNS العالمية.",
+                    text = "يقيس زمن اتصال TCP بالمنفذ 443 للراوتر محليًا وخوادم DNS خارجية (1.1.1.1 و8.8.8.8 و9.9.9.9) عند الضغط على الزر فقط.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -444,7 +447,7 @@ fun DevicesAndDnsTab(
                     } else {
                         Icon(Icons.Rounded.NetworkCheck, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("بدء فحص الاستجابة")
+                        Text("بدء فحص زمن اتصال TCP")
                     }
                 }
             }
@@ -618,14 +621,21 @@ private fun DeviceCard(
 private fun DnsPresetCard(
     preset: DnsPreset,
     selected: Boolean,
+    enabled: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val ext = LocalRouterColors.current
     Surface(
         modifier = modifier
+            .alpha(if (enabled) 1f else 0.55f)
             .clip(MaterialTheme.shapes.medium)
-            .clickable(onClick = onClick),
+            .selectable(
+                selected = selected,
+                enabled = enabled,
+                role = Role.RadioButton,
+                onClick = onClick,
+            ),
         shape = MaterialTheme.shapes.medium,
         color = if (selected) {
             MaterialTheme.colorScheme.primaryContainer
