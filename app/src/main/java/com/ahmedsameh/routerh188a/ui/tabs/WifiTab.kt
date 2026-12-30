@@ -45,6 +45,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
@@ -238,6 +239,8 @@ fun WifiTab(
                     label = "كلمة سر جديدة (اختياري)",
                     enabled = writesEnabled && !isBusy,
                     isError = !passValid,
+                    keyboardType = KeyboardType.Password,
+                    autoCorrectEnabled = false,
                     supportingText = if (!passValid) {
                         "يجب أن تكون بين 8 و63 حرفًا (الحالي: ${newPassword.length})"
                     } else {
@@ -375,6 +378,8 @@ fun WifiTab(
                         label = "كلمة سر 5 GHz (اختياري)",
                         enabled = writesEnabled && !isBusy,
                         isError = !pass5gValid,
+                        keyboardType = KeyboardType.Password,
+                        autoCorrectEnabled = false,
                         supportingText = if (!pass5gValid) {
                             "يجب أن تكون بين 8 و63 حرفًا (الحالي: ${password5g.length})"
                         } else null,

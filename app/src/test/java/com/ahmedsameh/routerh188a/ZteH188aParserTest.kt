@@ -445,4 +445,22 @@ class ZteH188aParserTest {
         val directZero = "<ajax_response_xml_root><IF_ERRORID>0</IF_ERRORID></ajax_response_xml_root>"
         assertTrue(ZteH188aParser.parseActionResult(directZero, strictWriteExpiry = true) is ZteH188aParser.ActionResult.Error)
     }
+
+    @Test
+    fun c21_firmwareGate_rejectsSuffixExtendedVersions() {
+        val good = mapOf(
+            "SoftwareVer" to "H188A V2.1.1P9N3_VDF",
+            "HardwareVer" to "V2.1.1",
+        )
+        assertTrue(ZteH188aParser.isSupportedDevice(good))
+        assertFalse(
+            ZteH188aParser.isSupportedDevice(good + ("SoftwareVer" to "H188A V2.1.1P9N3_VDFT9")),
+        )
+        assertFalse(
+            ZteH188aParser.isSupportedDevice(good + ("HardwareVer" to "V2.1.10")),
+        )
+        assertFalse(
+            ZteH188aParser.isSupportedDevice(good + ("HardwareVer" to "V2.1.1.2")),
+        )
+    }
 }

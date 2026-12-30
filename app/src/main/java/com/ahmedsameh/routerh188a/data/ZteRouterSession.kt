@@ -73,6 +73,7 @@ class ZteRouterSession(
         message: String,
         val isLockout: Boolean = false,
         val lockingTimeSeconds: Int = 0,
+        val shouldLatch: Boolean = true,
     ) : IOException(message)
     private val queueMutex = Mutex()
     private val authMutex = Mutex()
@@ -92,6 +93,9 @@ class ZteRouterSession(
 
     @Volatile
     private var sessionPin: String? = null
+
+    @Volatile
+    private var pendingPin: String? = null
 
     @Volatile
     private var authFailure: RouterAuthException? = null
@@ -446,6 +450,7 @@ class ZteRouterSession(
                 if (inSnapshot && snapshotReloginUsed) {
                     throw RouterAuthException(
                         message = "انتهت جلسة الراوتر مجددًا بعد إعادة تسجيل الدخول. تم إيقاف بقية القراءة لتجنب قفل الحساب.",
+                        shouldLatch = false,
                     )
                 }
                 if (inSnapshot) {
@@ -655,8 +660,24 @@ class ZteRouterSession(
     private fun pinnedSslContext(): SSLContext = pinnedContext
 
     /**
+     * Persists a newly observed TOFU certificate pin only after the firmware
+     * gate confirms the remote device is the supported router model/version.
+     */
+    fun commitPendingPin() {
+        val pin = pendingPin ?: return
+        pendingPin = null
+        sessionPin = pin
+        pinSaver(pin)
+    }
+
+    internal fun verifyServerPinForTest(chain: Array<out X509Certificate>) {
+        PinningTrustManager().checkServerTrusted(chain, "RSA")
+    }
+
+    /**
      * First-use (TOFU) pinning for the router host only: the first
-     * certificate seen is pinned; any later change is a hard error.
+     * certificate seen is held in memory until [commitPendingPin] runs after
+     * the firmware gate succeeds; any later change is a hard error.
      * There is deliberately no trust-all path.
      */
     private inner class PinningTrustManager : X509TrustManager {
@@ -669,10 +690,9 @@ class ZteRouterSession(
             val digest = java.security.MessageDigest.getInstance("SHA-256")
                 .digest(chain[0].encoded)
             val pin = digest.joinToString("") { "%02x".format(java.util.Locale.US, it) }
-            val saved = pinProvider()?.takeIf { it.isNotBlank() } ?: sessionPin
+            val saved = pinProvider()?.takeIf { it.isNotBlank() } ?: sessionPin ?: pendingPin
             if (saved.isNullOrBlank()) {
-                sessionPin = pin
-                pinSaver(pin)
+                pendingPin = pin
             } else if (!saved.equals(pin, ignoreCase = true)) {
                 throw CertificateException(
                     "تغيرت شهادة الراوتر عن أول اتصال. تم رفض الاتصال لحمايتك؛ " +

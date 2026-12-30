@@ -55,6 +55,7 @@ class FakeRouterServerTest {
     )
 
     private val loginPosts = AtomicInteger(0)
+    private val logoutPosts = AtomicInteger(0)
     private val totalRequests = AtomicInteger(0)
     private val menuDataPosts = AtomicInteger(0)
     @Volatile private var lastPostBody: String? = null
@@ -70,6 +71,7 @@ class FakeRouterServerTest {
     @Volatile private var dhcpDnsSource = "1"
     @Volatile private var returnBlankDsl = false
     @Volatile private var returnUnexpectedPostHtml = false
+    @Volatile private var applyDnsBeforeUnexpectedHtml = false
     @Volatile private var httpErrorStatusCode: Int? = null
     @Volatile private var softwareVer = "H188A V2.1.1P9N3_VDF"
     @Volatile private var expireFirstDataTag: String? = null
@@ -305,8 +307,10 @@ class FakeRouterServerTest {
                         )
                     }
                 }
-                type == "loginData" && tag == "logout_entry" ->
+                type == "loginData" && tag == "logout_entry" -> {
+                    logoutPosts.incrementAndGet()
                     respond("""{"sess_token":""}""", "application/json")
+                }
                 type == "hiddenData" && tag == "msgShow_beforeLogin" -> {
                     val body = fullInstance(
                         "", "SoftwareVer" to softwareVer, "HardwareVer" to "V2.1.1",
@@ -410,6 +414,11 @@ class FakeRouterServerTest {
         lastPostBody = bodyText
         lastCheckHeader = req.headers["check"]
         if (returnUnexpectedPostHtml) {
+            if (applyDnsBeforeUnexpectedHtml && tag == "dhcp4s_dhcpbasiccfg_lua.lua") {
+                val form = parseForm(bodyText)
+                form["DNSServer1"]?.takeIf { it.isNotEmpty() }?.let { dnsPrimary = it }
+                form["DNSServer2"]?.let { dnsSecondary = it }
+            }
             return respond("<html><body>Unexpected confirmation</body></html>", "text/html; charset=utf-8")
         }
         if (tag == "dhcp4s_dhcpbasiccfg_lua.lua") {
@@ -874,4 +883,97 @@ class FakeRouterServerTest {
         assertTrue(afterLockout.isSuccess)
         assertEquals(2, loginPosts.get())
     }
+
+    @Test
+    fun c09_dnsUnexpectedResponseAfterRouterApplied_rereadsAndRollsBack() = runBlocking {
+        returnUnexpectedPostHtml = true
+        applyDnsBeforeUnexpectedHtml = true
+        val res = client(writes = true).updateDns("9.9.9.9", "149.112.112.112")
+        assertTrue(res.isFailure)
+        val msg = res.exceptionOrNull()!!.message.orEmpty()
+        assertTrue("Expected rollback confirmation or error after unexpected reply, got: $msg", msg.contains("استعادة") || msg.contains("غيّر"))
+        // Rollback sends a second POST restoring original DNS.
+        assertEquals("1.1.1.1", dnsPrimary)
+        assertEquals("1.0.0.1", dnsSecondary)
+    }
+
+    @Test
+    fun c09_dnsUnexpectedResponseWithoutChange_confirmsSettingsUnchanged() = runBlocking {
+        returnUnexpectedPostHtml = true
+        applyDnsBeforeUnexpectedHtml = false
+        val c = client(writes = true)
+        val res = c.updateDns("9.9.9.9", "149.112.112.112")
+        assertTrue(res.isFailure)
+        val msg = res.exceptionOrNull()!!.message.orEmpty()
+        assertTrue("Expected confirmation that DNS did not change, got: $msg", msg.contains("لم تتغير") || msg.contains("تأكيد"))
+        assertEquals("1.1.1.1", dnsPrimary)
+        assertEquals("1.0.0.1", dnsSecondary)
+    }
+
+    @Test
+    fun c08_draftConnectionTest_logsOutSessionOnRouter() = runBlocking {
+        val c = client()
+        val res = com.ahmedsameh.routerh188a.ui.runDraftConnectionTest(c)
+        assertTrue("Expected draft test success, got: ${res.exceptionOrNull()}", res.isSuccess)
+        assertEquals("Draft test must log out its router session", 1, logoutPosts.get())
+    }
+
+    @Test
+    fun c12_pendingPin_notSavedUntilCommitAfterFirmwareGate() {
+        var savedPin: String? = null
+        val session = ZteRouterSession(
+            baseUrl = "https://192.168.1.1",
+            username = "vodafone",
+            passwordProvider = { correctPassword },
+            pinProvider = { savedPin },
+            pinSaver = { savedPin = it },
+            enforcePinning = true,
+        )
+        val certA = syntheticCert(byteArrayOf(1, 2, 3, 4))
+        val certB = syntheticCert(byteArrayOf(5, 6, 7, 8))
+
+        // First handshake holds pin in memory only; pinSaver must NOT run before firmware gate.
+        session.verifyServerPinForTest(arrayOf(certA))
+        assertEquals(null, savedPin)
+
+        // Switching certs mid-session before commit must still be rejected.
+        val mismatch = runCatching { session.verifyServerPinForTest(arrayOf(certB)) }
+        assertTrue(mismatch.isFailure)
+        assertTrue(mismatch.exceptionOrNull() is java.security.cert.CertificateException)
+        assertEquals(null, savedPin)
+
+        // After firmware gate passes, commitPendingPin persists the pin.
+        session.commitPendingPin()
+        assertTrue(!savedPin.isNullOrBlank())
+    }
+
+    private fun syntheticCert(encodedBytes: ByteArray): java.security.cert.X509Certificate =
+        object : java.security.cert.X509Certificate() {
+            override fun getEncoded(): ByteArray = encodedBytes
+            override fun checkValidity() = Unit
+            override fun checkValidity(date: java.util.Date?) = Unit
+            override fun getVersion(): Int = 3
+            override fun getSerialNumber(): java.math.BigInteger = java.math.BigInteger.ONE
+            override fun getIssuerDN(): java.security.Principal = java.security.Principal { "CN=Synthetic" }
+            override fun getSubjectDN(): java.security.Principal = java.security.Principal { "CN=Synthetic" }
+            override fun getNotBefore(): java.util.Date = java.util.Date(0)
+            override fun getNotAfter(): java.util.Date = java.util.Date(Long.MAX_VALUE / 2)
+            override fun getTBSCertificate(): ByteArray = encodedBytes
+            override fun getSignature(): ByteArray = encodedBytes
+            override fun getSigAlgName(): String = "SHA256withRSA"
+            override fun getSigAlgOID(): String = "1.2.840.113549.1.1.11"
+            override fun getSigAlgParams(): ByteArray? = null
+            override fun getIssuerUniqueID(): BooleanArray? = null
+            override fun getSubjectUniqueID(): BooleanArray? = null
+            override fun getKeyUsage(): BooleanArray? = null
+            override fun getBasicConstraints(): Int = -1
+            override fun verify(key: java.security.PublicKey?) = Unit
+            override fun verify(key: java.security.PublicKey?, sigProvider: String?) = Unit
+            override fun toString(): String = "SyntheticX509"
+            override fun getPublicKey(): java.security.PublicKey = keyPair.public
+            override fun hasUnsupportedCriticalExtension(): Boolean = false
+            override fun getCriticalExtensionOIDs(): MutableSet<String> = mutableSetOf()
+            override fun getNonCriticalExtensionOIDs(): MutableSet<String> = mutableSetOf()
+            override fun getExtensionValue(oid: String?): ByteArray? = null
+        }
 }

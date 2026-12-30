@@ -441,6 +441,7 @@ fun LtrTextField(
     supportingText: String? = null,
     monospace: Boolean = true,
     keyboardType: KeyboardType = KeyboardType.Text,
+    autoCorrectEnabled: Boolean = true,
     visualTransformation: VisualTransformation = VisualTransformation.None,
     trailingIcon: (@Composable () -> Unit)? = null,
 ) {
@@ -462,7 +463,10 @@ fun LtrTextField(
                     }
                 }
             },
-            keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
+            keyboardOptions = KeyboardOptions(
+                keyboardType = keyboardType,
+                autoCorrectEnabled = autoCorrectEnabled,
+            ),
             visualTransformation = visualTransformation,
             trailingIcon = trailingIcon,
             shape = MaterialTheme.shapes.small,

@@ -10,6 +10,7 @@ import com.ahmedsameh.routerh188a.data.PingTargetResult
 import com.ahmedsameh.routerh188a.data.RouterClient
 import com.ahmedsameh.routerh188a.data.RouterConnectionSettings
 import com.ahmedsameh.routerh188a.data.RouterSnapshot
+import com.ahmedsameh.routerh188a.data.RouterStatus
 import com.ahmedsameh.routerh188a.data.SecureCredentialsStore
 import com.ahmedsameh.routerh188a.data.ThemeMode
 import com.ahmedsameh.routerh188a.data.WifiUpdate
@@ -17,6 +18,7 @@ import com.ahmedsameh.routerh188a.data.ZteH188aClient
 import com.ahmedsameh.routerh188a.data.ZteRouterSession
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -29,6 +31,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 enum class RouterTab(val label: String) {
     OVERVIEW("الرئيسية"),
@@ -54,6 +57,7 @@ data class RouterUiState(
     val wifiSaveCount: Int = 0,
     val writesEnabled: Boolean = false,
     val authFailureLatched: Boolean = false,
+    val manualLogoutLatched: Boolean = false,
 )
 
 internal data class AutoRefreshGateInput(
@@ -63,6 +67,7 @@ internal data class AutoRefreshGateInput(
     val hasActiveClient: Boolean,
     val isOnLocalNetwork: Boolean,
     val isAuthFailureLatched: Boolean,
+    val isManualLogoutLatched: Boolean = false,
 )
 
 internal fun shouldAutoRefresh(input: AutoRefreshGateInput): Boolean =
@@ -71,7 +76,8 @@ internal fun shouldAutoRefresh(input: AutoRefreshGateInput): Boolean =
         !input.isLoading &&
         input.hasActiveClient &&
         input.isOnLocalNetwork &&
-        !input.isAuthFailureLatched
+        !input.isAuthFailureLatched &&
+        !input.isManualLogoutLatched
 
 internal fun reduceRefreshFailure(
     current: RouterUiState,
@@ -84,13 +90,36 @@ internal fun reduceRefreshFailure(
     )
     is ZteRouterSession.RouterAuthException -> current.copy(
         isLoading = false,
-        authFailureLatched = true,
+        authFailureLatched = error.shouldLatch,
         loadError = ZteH188aClient.describeNetworkError(error, gatewayIp),
     )
     else -> current.copy(
         isLoading = false,
         loadError = ZteH188aClient.describeNetworkError(error, gatewayIp),
     )
+}
+
+internal fun resolveDraftPassword(
+    savedGatewayIp: String,
+    draftGatewayIp: String,
+    typedPassword: String?,
+    savedPasswordLoader: () -> String,
+): String {
+    if (!typedPassword.isNullOrEmpty()) return typedPassword
+    if (draftGatewayIp.trim().equals(savedGatewayIp.trim(), ignoreCase = true)) {
+        return savedPasswordLoader()
+    }
+    throw IllegalArgumentException(
+        "عند اختبار عنوان بوابة مختلف، أدخل كلمة سر الراوتر يدويًا لحماية بياناتك.",
+    )
+}
+
+internal suspend fun runDraftConnectionTest(client: RouterClient): Result<RouterStatus> = try {
+    client.testConnection()
+} finally {
+    withContext(NonCancellable) {
+        runCatching { client.logout() }
+    }
 }
 
 class RouterViewModel(application: Application) : AndroidViewModel(application) {
@@ -161,6 +190,7 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
                     hasActiveClient = activeClient != null,
                     isOnLocalNetwork = isOnLocalNetwork.value,
                     isAuthFailureLatched = st.authFailureLatched,
+                    isManualLogoutLatched = st.manualLogoutLatched,
                 )
                 if (shouldAutoRefresh(gate)) {
                     refresh(resetSnapshot = false, userInitiated = false)
@@ -199,7 +229,7 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
     fun refresh(resetSnapshot: Boolean = false, userInitiated: Boolean = false) {
         val settings = _uiState.value.connectionSettings
         val client = activeClient
-        if (!userInitiated && _uiState.value.authFailureLatched) {
+        if (!userInitiated && (_uiState.value.authFailureLatched || _uiState.value.manualLogoutLatched)) {
             return
         }
         if (userInitiated && client is ZteH188aClient) {
@@ -236,6 +266,7 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
                     isLoading = true,
                     loadError = null,
                     authFailureLatched = if (userInitiated) false else current.authFailureLatched,
+                    manualLogoutLatched = if (userInitiated) false else current.manualLogoutLatched,
                     snapshot = if (resetSnapshot) null else current.snapshot,
                 )
             }
@@ -247,6 +278,7 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
                         isLoading = false,
                         loadError = null,
                         authFailureLatched = false,
+                        manualLogoutLatched = false,
                     )
                 }
             } catch (e: TimeoutCancellationException) {
@@ -379,6 +411,7 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
                 it.copy(
                     isBusy = false,
                     snapshot = null,
+                    manualLogoutLatched = true,
                     loadError = "تم تسجيل الخروج من جلسة الراوتر ومسح ملفات الجلسة من الذاكرة.",
                 )
             }
@@ -435,9 +468,14 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
                     throw IllegalStateException("الهاتف غير متصل بالواي فاي المحلي. اتصل بشبكة الراوتر أولًا.")
                 }
                 val draftHost = gatewayIp.trim()
-                val effectivePassword = typedPassword?.takeIf { it.isNotEmpty() }
-                    ?: credentialsStore.loadPasswordOrThrow()
-                ZteH188aClient(
+                val savedHost = _uiState.value.connectionSettings.gatewayIp
+                val effectivePassword = resolveDraftPassword(
+                    savedGatewayIp = savedHost,
+                    draftGatewayIp = draftHost,
+                    typedPassword = typedPassword,
+                    savedPasswordLoader = { credentialsStore.loadPasswordOrThrow() },
+                )
+                val draftClient = ZteH188aClient(
                     gatewayIp = draftHost,
                     username = username,
                     passwordProvider = { effectivePassword },
@@ -445,7 +483,8 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
                     // the saved router pin from an unsaved draft connection test.
                     pinProvider = { credentialsStore.loadCertificatePin(draftHost) },
                     pinSaver = {},
-                ).testConnection()
+                )
+                runDraftConnectionTest(draftClient)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -543,6 +582,7 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
                     configurationError = null,
                     writesEnabled = client.writesEnabled,
                     authFailureLatched = false,
+                    manualLogoutLatched = false,
                 )
             }
         } catch (e: IllegalArgumentException) {

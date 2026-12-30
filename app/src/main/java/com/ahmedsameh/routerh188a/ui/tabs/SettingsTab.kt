@@ -38,6 +38,7 @@ import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.WorkspacePremium
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
@@ -114,6 +115,7 @@ fun SettingsTab(
     }
     var passwordInput by remember { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(false) }
+    var showClearPinDialog by remember { mutableStateOf(false) }
 
     val gatewayIsPrivate = RouterConnectionSettings.isPrivateGatewayIp(gatewayIp)
     val gatewayValid = RouterConnectionSettings.isPrivateGatewayIp(gatewayIp)
@@ -215,6 +217,8 @@ fun SettingsTab(
                             } else {
                                 "كلمة سر الراوتر"
                             },
+                            keyboardType = KeyboardType.Password,
+                            autoCorrectEnabled = false,
                             visualTransformation = if (showPassword) {
                                 VisualTransformation.None
                             } else {
@@ -498,7 +502,7 @@ fun SettingsTab(
                 }
                 Spacer(Modifier.height(10.dp))
                 OutlinedButton(
-                    onClick = onClearCertificatePin,
+                    onClick = { showClearPinDialog = true },
                     enabled = !isBusy,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -553,5 +557,35 @@ fun SettingsTab(
                 )
             }
         }
+    }
+
+    if (showClearPinDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearPinDialog = false },
+            title = { Text("إعادة تعيين تثبيت الشهادة؟", fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "مسح الشهادة المثبّتة يوقف الحماية من تغيّر شهادة الراوتر في الاتصال القادم. " +
+                        "استخدم هذا الخيار فقط إذا تم استبدال الراوتر أو إعادة ضبطه بالكامل.",
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showClearPinDialog = false
+                        onClearCertificatePin()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    modifier = Modifier.testTag("confirm_clear_cert_pin_button"),
+                ) {
+                    Text("مسح التثبيت")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearPinDialog = false }) {
+                    Text("إلغاء")
+                }
+            },
+        )
     }
 }

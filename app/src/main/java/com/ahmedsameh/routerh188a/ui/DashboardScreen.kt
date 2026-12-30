@@ -466,7 +466,16 @@ fun RouterDashboard(
                                                 }
                                             },
                                             onThemeModeChange = viewModel::setThemeMode,
-                                            onSecurityOptionsChange = viewModel::setSecurityOptions,
+                                            onSecurityOptionsChange = { requireLock, enableFlagSecure ->
+                                                val disablingLock = uiState.connectionSettings.requireLockForSensitiveActions && !requireLock
+                                                if (disablingLock) {
+                                                    onRequestSensitiveAuth("تعطيل قفل الإجراءات الحساسة") {
+                                                        viewModel.setSecurityOptions(false, enableFlagSecure)
+                                                    }
+                                                } else {
+                                                    viewModel.setSecurityOptions(requireLock, enableFlagSecure)
+                                                }
+                                            },
                                             canLogout = uiState.snapshot != null,
                                             onLogout = viewModel::logoutRouter,
                                             onClearPassword = {
