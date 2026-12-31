@@ -209,6 +209,8 @@ class ZteRouterSession(
         }
         cookies.clear()
         lastSessToken = null
+        cookies["_TESTCOOKIESUPPORT"] = "1"
+        httpGet("/")
         // Step 1: pre-login sess_token (also harvests the RSA public key
         // from the login page HTML served at GET /).
         val entryJson = parseLoginJsonOrThrow(
@@ -263,6 +265,7 @@ class ZteRouterSession(
         }
         gatewayLockoutDeadlinesMs.remove(gatewayKey)
         authFailure = null
+        httpGet("/")
         lastSessToken = newToken
         loggedIn = true
         loginGeneration++
@@ -521,6 +524,7 @@ class ZteRouterSession(
                 hostname.equals(baseHost, ignoreCase = true)
             }
         }
+        conn.setRequestProperty("Referer", "$cleanBaseUrl/")
         attachCookies(conn)
         return conn
     }

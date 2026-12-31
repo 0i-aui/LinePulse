@@ -82,6 +82,9 @@ class FakeRouterServerTest {
     @Volatile private var sawDslRequestAfterClear = false
     @Volatile private var customMenuDataResponses: Map<String, String> = emptyMap()
     @Volatile private var menuDataDelaysMs: Map<String, Long> = emptyMap()
+    @Volatile private var requireWebUiLoginSequence = false
+    @Volatile private var sawLoginPost = false
+    @Volatile private var sawRootGetAfterLoginPost = false
     private var expiredOnce = false
     private var expiredViewOnce = false
 
@@ -272,15 +275,20 @@ class FakeRouterServerTest {
             val path = req.path
             val method = req.method
             when {
-                path == "/" && method == "GET" && type == null -> respond(
-                    "<html><script>var pub = \"${pemWithLiteralNewlines()}\";</script>" +
-                        "<input type=\"hidden\" name=\"_sessionTOKEN\" value=\"\"></html>", "text/html; charset=utf-8"
-                )
+                path == "/" && method == "GET" && type == null -> {
+                    if (sawLoginPost) sawRootGetAfterLoginPost = true
+                    respond(
+                        "<html><script>var pub = \"${pemWithLiteralNewlines()}\";</script>" +
+                            "<input type=\"hidden\" name=\"_sessionTOKEN\" value=\"\"></html>",
+                        "text/html; charset=utf-8",
+                    )
+                }
                 type == "loginData" && tag == "login_entry" && method == "GET" ->
                     respond("""{"sess_token":"$preLoginToken"}""", "application/json")
                 type == "loginData" && tag == "login_token" ->
                     respond("<ajax_response_xml_root>$loginToken</ajax_response_xml_root>")
                 type == "loginData" && tag == "login_entry" && method == "POST" -> {
+                    sawLoginPost = true
                     val attemptNumber = loginPosts.incrementAndGet()
                     val form = parseForm(req.body)
                     val expectedHash = ZteH188aParser.sha256Hex(correctPassword + loginToken)
@@ -347,6 +355,17 @@ class FakeRouterServerTest {
 
     private fun handleMenuDataGet(req: FakeRequest, tag: String): FakeResponse {
         requestSequence.add("menuData:$tag")
+        if (requireWebUiLoginSequence) {
+            val cookieHeader = req.headers["cookie"].orEmpty()
+            val refererHeader = req.headers["referer"].orEmpty()
+            val hasCookie = cookieHeader.split(";").any { it.trim() == "_TESTCOOKIESUPPORT=1" }
+            val hasReferer = refererHeader.isNotBlank()
+            if (!hasCookie || !hasReferer || !sawRootGetAfterLoginPost) {
+                return respond(
+                    "<ajax_response_xml_root><IF_ERRORID>-1</IF_ERRORID><IF_ERRORSTR>SessionTimeout</IF_ERRORSTR></ajax_response_xml_root>",
+                )
+            }
+        }
         if (sendClearingCookieOnDsl && tag == "wan_dsluser_config_lua.lua") {
             sawDslRequestAfterClear = true
             lastCookieHeaderAfterClear = req.headers["cookie"]
@@ -517,7 +536,7 @@ class FakeRouterServerTest {
         clearingCookieHeader = "sess=abc123; Max-Age = -1; Path=/"
         client().snapshot()
         assertTrue(sawDslRequestAfterClear)
-        assertTrue(lastCookieHeaderAfterClear.isNullOrEmpty())
+        assertEquals("_TESTCOOKIESUPPORT=1", lastCookieHeaderAfterClear)
     }
 
     @Test
@@ -526,7 +545,17 @@ class FakeRouterServerTest {
         clearingCookieHeader = "sess=abc123; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/"
         client().snapshot()
         assertTrue(sawDslRequestAfterClear)
-        assertTrue(lastCookieHeaderAfterClear.isNullOrEmpty())
+        assertEquals("_TESTCOOKIESUPPORT=1", lastCookieHeaderAfterClear)
+    }
+
+    @Test
+    fun webUiLoginSequence_sendsCookieRefererAndGetRootAfterLoginPost() = runBlocking {
+        requireWebUiLoginSequence = true
+        val snap = client().snapshot()
+        assertEquals("FakeHome", snap.wifi.ssid)
+        assertEquals("1.1.1.1", snap.primaryDns)
+        assertEquals(1, loginPosts.get())
+        assertTrue(sawRootGetAfterLoginPost)
     }
 
     @Test
