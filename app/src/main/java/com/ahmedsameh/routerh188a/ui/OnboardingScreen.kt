@@ -1,7 +1,10 @@
 package com.ahmedsameh.routerh188a.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,7 +21,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Router
@@ -30,9 +35,15 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -49,6 +60,9 @@ fun OnboardingScreen(
     onContinue: () -> Unit,
 ) {
     val ext = LocalRouterColors.current
+    var visible by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { visible = true }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -56,34 +70,39 @@ fun OnboardingScreen(
             .windowInsetsPadding(WindowInsets.safeDrawing),
         contentAlignment = Alignment.Center,
     ) {
-        Column(
-            modifier = Modifier
-                .widthIn(max = 520.dp)
-                .fillMaxWidth()
-                .padding(horizontal = 24.dp, vertical = 20.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
+        AnimatedVisibility(
+            visible = visible,
+            enter = fadeIn(tween(260)) + slideInVertically(tween(260)) { it / 14 },
         ) {
-            Box(
+            Column(
                 modifier = Modifier
+                    .widthIn(max = 520.dp)
                     .fillMaxWidth()
-                    .height(190.dp)
-                    .clip(MaterialTheme.shapes.extraLarge)
-                    .background(
-                        Brush.linearGradient(colors = listOf(ext.heroStart, ext.heroEnd)),
-                    ),
-                contentAlignment = Alignment.Center,
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 24.dp, vertical = 20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Canvas(modifier = Modifier.matchParentSize()) {
-                    val center = Offset(size.width / 2f, size.height / 2f)
-                    listOf(42.dp, 74.dp, 108.dp, 144.dp).forEach { radius ->
-                        drawCircle(
-                            color = ext.heroAccent.copy(alpha = 0.16f),
-                            radius = radius.toPx(),
-                            center = center,
-                            style = Stroke(width = 1.5.dp.toPx()),
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(190.dp)
+                        .clip(MaterialTheme.shapes.extraLarge)
+                        .background(
+                            Brush.linearGradient(colors = listOf(ext.heroStart, ext.heroEnd)),
                         )
-                    }
-                }
+                        .drawWithCache {
+                            val center = Offset(size.width / 2f, size.height / 2f)
+                            val stroke = Stroke(width = 1.5.dp.toPx())
+                            val arcColor = ext.heroAccent.copy(alpha = 0.16f)
+                            val radii = listOf(42.dp.toPx(), 74.dp.toPx(), 108.dp.toPx(), 144.dp.toPx())
+                            onDrawBehind {
+                                radii.forEach { r ->
+                                    drawCircle(color = arcColor, radius = r, center = center, style = stroke)
+                                }
+                            }
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Box(
                         modifier = Modifier
@@ -158,6 +177,7 @@ fun OnboardingScreen(
                 Text("الاتصال بالراوتر الحقيقي", fontWeight = FontWeight.Bold)
             }
 
+            }
         }
     }
 }

@@ -1,5 +1,12 @@
 package com.ahmedsameh.routerh188a.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -62,6 +69,7 @@ import com.ahmedsameh.routerh188a.data.NetworkValidators
 import com.ahmedsameh.routerh188a.ui.components.StatusPill
 import com.ahmedsameh.routerh188a.ui.tabs.DevicesAndDnsTab
 import com.ahmedsameh.routerh188a.ui.tabs.OverviewTab
+import com.ahmedsameh.routerh188a.ui.tabs.PortScanDialog
 import com.ahmedsameh.routerh188a.ui.tabs.SettingsTab
 import com.ahmedsameh.routerh188a.ui.tabs.WifiTab
 
@@ -90,12 +98,18 @@ fun RouterDashboard(
     val context = LocalContext.current
     val ext = LocalRouterColors.current
     val snackbarHostState = remember { SnackbarHostState() }
-    val copyDiagnostics: () -> Unit = {
-        val report = viewModel.diagnosticsReport()
-        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-        cm?.setPrimaryClip(ClipData.newPlainText("LinePulse Diagnostics", report))
-        viewModel.postMessage("تم نسخ تقرير التشخيص.")
+    val copyDiagnostics: () -> Unit = remember(viewModel, context) {
+        {
+            val report = viewModel.diagnosticsReport()
+            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            cm?.setPrimaryClip(ClipData.newPlainText("LinePulse Diagnostics", report))
+            viewModel.postMessage("تم نسخ تقرير التشخيص.")
+        }
     }
+    val onOpenSettings: () -> Unit = remember(viewModel) { { viewModel.selectTab(RouterTab.SETTINGS) } }
+    val onOpenWifi: () -> Unit = remember(viewModel) { { viewModel.selectTab(RouterTab.WIFI) } }
+    val onOpenDevices: () -> Unit = remember(viewModel) { { viewModel.selectTab(RouterTab.DEVICES_DNS) } }
+    val onRetry: () -> Unit = remember(viewModel) { { viewModel.refresh(resetSnapshot = false, userInitiated = true) } }
 
     val overviewListState = rememberLazyListState()
     val wifiListState = rememberLazyListState()
@@ -187,6 +201,19 @@ fun RouterDashboard(
                 }
             },
             onDismiss = { pendingDnsChange = null },
+        )
+    }
+
+    uiState.portScanHost?.let { targetHost ->
+        PortScanDialog(
+            host = targetHost,
+            results = uiState.portScanResults,
+            isScanning = uiState.isScanningPorts,
+            errorMessage = uiState.portScanError,
+            hideSensitiveInfo = uiState.hideSensitiveInfo,
+            isGateway = targetHost == uiState.connectionSettings.gatewayIp,
+            onRescan = { viewModel.runPortScan(targetHost) },
+            onDismiss = viewModel::clearPortScan,
         )
     }
 
@@ -358,7 +385,11 @@ fun RouterDashboard(
                         .weight(1f)
                         .fillMaxHeight(),
                 ) {
-                    if (uiState.isBusy) {
+                    AnimatedVisibility(
+                        visible = uiState.isBusy,
+                        enter = expandVertically() + fadeIn(),
+                        exit = shrinkVertically() + fadeOut(),
+                    ) {
                         LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                     }
 
@@ -380,8 +411,13 @@ fun RouterDashboard(
                                     .widthIn(max = 840.dp)
                                     .fillMaxSize(),
                             ) {
-                                when (uiState.selectedTab) {
-                                    RouterTab.OVERVIEW -> OverviewTab(
+                                Crossfade(
+                                    targetState = uiState.selectedTab,
+                                    animationSpec = tween(durationMillis = 180),
+                                    label = "tab_crossfade",
+                                ) { tab ->
+                                    when (tab) {
+                                        RouterTab.OVERVIEW -> OverviewTab(
                                             snapshot = uiState.snapshot,
                                             listState = overviewListState,
                                             isLoading = uiState.isLoading,
@@ -389,11 +425,12 @@ fun RouterDashboard(
                                             hideSensitiveInfo = uiState.hideSensitiveInfo,
                                             showMobileDataWarning = !isOnLocalNetwork,
                                             writesEnabled = uiState.writesEnabled,
+                                            lastUpdatedTimeMs = uiState.lastUpdatedTimeMs,
                                             onCopiedMessage = viewModel::postMessage,
-                                            onRetry = { viewModel.refresh(resetSnapshot = false, userInitiated = true) },
-                                            onOpenSettings = { viewModel.selectTab(RouterTab.SETTINGS) },
-                                            onOpenWifi = { viewModel.selectTab(RouterTab.WIFI) },
-                                            onOpenDevices = { viewModel.selectTab(RouterTab.DEVICES_DNS) },
+                                            onRetry = onRetry,
+                                            onOpenSettings = onOpenSettings,
+                                            onOpenWifi = onOpenWifi,
+                                            onOpenDevices = onOpenDevices,
                                             onRebootClick = { showRebootDialog = true },
                                             onCopyDiagnostics = copyDiagnostics,
                                         )
@@ -421,7 +458,12 @@ fun RouterDashboard(
                                             writesEnabled = uiState.writesEnabled,
                                             hideSensitiveInfo = uiState.hideSensitiveInfo,
                                             pingResults = uiState.pingResults,
+                                            pingSummaries = uiState.pingSummaries,
                                             isPinging = uiState.isPinging,
+                                            lanScanState = uiState.lanScanState,
+                                            isScanningLan = uiState.isScanningLan,
+                                            lanScanError = uiState.lanScanError,
+                                            gatewayIp = uiState.connectionSettings.gatewayIp,
                                             onCopiedMessage = viewModel::postMessage,
                                             onManualBlockClick = { showManualBlockDialog = true },
                                             onRenameDevice = { device ->
@@ -447,6 +489,9 @@ fun RouterDashboard(
                                                 pendingDnsChange = primary to secondary
                                             },
                                             onRunPing = viewModel::runPingDiagnostics,
+                                            onStartLanScan = viewModel::startLanScan,
+                                            onCancelLanScan = viewModel::cancelLanScan,
+                                            onScanPorts = viewModel::runPortScan,
                                         )
 
                                         RouterTab.SETTINGS -> SettingsTab(
@@ -499,6 +544,7 @@ fun RouterDashboard(
                                             onCopyDiagnostics = copyDiagnostics,
                                         )
                                     }
+                                }
                             }
                         }
                     }

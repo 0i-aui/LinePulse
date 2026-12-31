@@ -94,11 +94,16 @@ class SecureCredentialsStore(context: Context) {
             if (newPassword.isEmpty()) {
                 editor.remove(KEY_PASSWORD_IV).remove(KEY_PASSWORD_ENC)
             } else {
-                val encryptedPair = encryptPasswordSafely(newPassword)
+                val attempt = encryptPasswordSafely(newPassword)
+                val encryptedPair = attempt.pair
                 if (encryptedPair != null) {
                     editor.putString(KEY_PASSWORD_IV, encryptedPair.first)
                     editor.putString(KEY_PASSWORD_ENC, encryptedPair.second)
                 } else {
+                    if (attempt.keyRecreated) {
+                        // Old Keystore key was deleted; drop dead ciphertext so prefs stay consistent.
+                        editor.remove(KEY_PASSWORD_IV).remove(KEY_PASSWORD_ENC)
+                    }
                     passwordSavedOk = false
                 }
             }
@@ -175,16 +180,23 @@ class SecureCredentialsStore(context: Context) {
         }.apply()
     }
 
-    private fun encryptPasswordSafely(plaintext: String): Pair<String, String>? {
+    private data class EncryptAttempt(
+        val pair: Pair<String, String>?,
+        val keyRecreated: Boolean,
+    )
+
+    private fun encryptPasswordSafely(plaintext: String): EncryptAttempt {
         val bytes = plaintext.toByteArray(Charsets.UTF_8)
+        var keyRecreated = false
         try {
-            return runCatching {
+            val pair = runCatching {
                 val cipher = Cipher.getInstance(TRANSFORMATION)
                 cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
                 val encrypted = cipher.doFinal(bytes)
                 Base64.encodeToString(cipher.iv, Base64.NO_WRAP) to
                     Base64.encodeToString(encrypted, Base64.NO_WRAP)
             }.recoverCatching {
+                keyRecreated = true
                 recreateKey()
                 val cipher = Cipher.getInstance(TRANSFORMATION)
                 cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
@@ -192,6 +204,7 @@ class SecureCredentialsStore(context: Context) {
                 Base64.encodeToString(cipher.iv, Base64.NO_WRAP) to
                     Base64.encodeToString(encrypted, Base64.NO_WRAP)
             }.getOrNull()
+            return EncryptAttempt(pair = pair, keyRecreated = keyRecreated)
         } finally {
             bytes.fill(0)
         }

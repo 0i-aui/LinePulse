@@ -580,4 +580,79 @@ class ZteH188aParserTest {
         assertEquals("AA:BB:CC:DD:EE:22", devices[1].macAddress)
         assertEquals(listOf("OBJ_ACCESSDEV_ID", "OBJ_WLAN_AD_ID"), ZteH188aParser.extractXmlObjectNames(xmlBody))
     }
+
+    @Test
+    fun parseDslInfo_prefersModuleTypeAndProfileOverModulationFallback() {
+        val body = instance(
+            "IGD.WD1.LINE0",
+            "Status" to "Up",
+            "Module_type" to "VDSL2",
+            "CurrentProfile" to "17a",
+            "Downstream_current_rate" to "36861",
+            "Upstream_current_rate" to "6143",
+            "Downstream_noise_margin" to "67",
+            "Downstream_attenuation" to "207",
+        )
+        val dsl = ZteH188aParser.parseDslInfo(body, modulationRaw = "atm")
+        assertEquals("VDSL2 (17a)", dsl.modulation)
+        assertEquals("Up", dsl.lineStatus)
+        assertEquals(6.7, dsl.noiseMarginDb, 0.001)
+        assertEquals(20.7, dsl.attenuationDb, 0.001)
+    }
+
+    @Test
+    fun parseXdslMode_prefersPtmOverAtmAcrossMultipleWanInstances() {
+        val wanXml = buildString {
+            append(instance("IGD.WD1.WCD2.WCPPP1", "WANCName" to "tr069_atm1", "XdslMode" to "atm"))
+            append(instance("IGD.WD1.WCD3.WCPPP1", "WANCName" to "tr069_atm2", "XdslMode" to "atm"))
+            append(instance("IGD.WD1.WCD1.WCPPP1", "WANCName" to "internet_ptm", "XdslMode" to "ptm"))
+        }
+        assertEquals("ptm", ZteH188aParser.parseXdslMode(wanXml))
+    }
+
+    @Test
+    fun parseFirewallInfo_readsLevelAndAntiAttackFlag() {
+        val fwXml = "<ajax_response_xml_root><OBJ_FWLEVEL_ID>" +
+            instance("IGD", "AntiAttack" to "1", "Level" to "Middle") +
+            "</OBJ_FWLEVEL_ID></ajax_response_xml_root>"
+        val fw = ZteH188aParser.parseFirewallInfo(fwXml)
+        assertEquals("Middle", fw?.level)
+        assertEquals(true, fw?.antiAttackEnabled)
+
+        val disabledXml = "<OBJ_FWLEVEL_ID>" + instance("IGD", "AntiAttack" to "0", "Level" to "Low") + "</OBJ_FWLEVEL_ID>"
+        val disabled = ZteH188aParser.parseFirewallInfo(disabledXml)
+        assertEquals("Low", disabled?.level)
+        assertEquals(false, disabled?.antiAttackEnabled)
+
+        assertNull(ZteH188aParser.parseFirewallInfo("<ajax_response_xml_root/>"))
+    }
+
+    @Test
+    fun parseWifiAclPolicies_readsAliasAndPolicyPerSlot() {
+        val xmlBody = "<ajax_response_xml_root><OBJ_WLANACL_ID>" +
+            instance("DEV.WIFI.AP1", "Alias" to "SSID1", "ACLPolicy" to "Allow") +
+            instance("DEV.WIFI.AP6", "Alias" to "SSID6", "ACLPolicy" to "Disabled") +
+            "</OBJ_WLANACL_ID></ajax_response_xml_root>"
+        val policies = ZteH188aParser.parseWifiAclPolicies(xmlBody)
+        assertEquals(2, policies.size)
+        assertEquals("DEV.WIFI.AP1", policies[0].instId)
+        assertEquals("SSID1", policies[0].alias)
+        assertEquals("Allow", policies[0].policy)
+        assertEquals("SSID6", policies[1].alias)
+        assertEquals("Disabled", policies[1].policy)
+    }
+
+    @Test
+    fun parseWifiAclRules_decodesEntitiesMasksMacAndSkipsInvalidEntries() {
+        val xmlBody = "<ajax_response_xml_root><OBJ_ACL_MACCFG_ID>" +
+            instance("DEV.ACL1", "Name" to "Test&#32;Phone", "MACAddress" to "aa:bb:cc:dd:ee:11", "Interface" to "DEV.WIFI.AP1") +
+            instance("DEV.ACL2", "Name" to "BadEntry", "MACAddress" to "not-a-mac", "Interface" to "DEV.WIFI.AP6") +
+            "</OBJ_ACL_MACCFG_ID></ajax_response_xml_root>"
+        val rules = ZteH188aParser.parseWifiAclRules(xmlBody)
+        assertEquals(1, rules.size)
+        assertEquals("Test Phone", rules[0].name)
+        assertEquals("AA:BB:CC:DD:EE:11", rules[0].macAddress)
+        assertEquals("AA:BB:••:••:••:11", rules[0].macMasked)
+        assertEquals("DEV.WIFI.AP1", rules[0].iface)
+    }
 }

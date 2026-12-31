@@ -2,6 +2,11 @@ package com.ahmedsameh.routerh188a.ui.tabs
 
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.selection.toggleable
@@ -77,6 +82,9 @@ import com.ahmedsameh.routerh188a.ui.components.AlertBanner
 import com.ahmedsameh.routerh188a.ui.components.ElevatedSectionCard
 import com.ahmedsameh.routerh188a.ui.components.InfoRow
 import com.ahmedsameh.routerh188a.ui.components.LtrTextField
+import com.ahmedsameh.routerh188a.ui.components.StatusPill
+
+private val GATEWAY_PRESETS = listOf("192.168.1.1", "10.0.0.1", "192.168.0.1")
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -121,9 +129,7 @@ fun SettingsTab(
     var showPassword by remember { mutableStateOf(false) }
     var showClearPinDialog by remember { mutableStateOf(false) }
 
-    val gatewayIsPrivate = RouterConnectionSettings.isPrivateGatewayIp(gatewayIp)
-    val gatewayValid = RouterConnectionSettings.isPrivateGatewayIp(gatewayIp)
-    val gatewayPresets = listOf("192.168.1.1", "10.0.0.1", "192.168.0.1")
+    val gatewayValid = remember(gatewayIp) { RouterConnectionSettings.isPrivateGatewayIp(gatewayIp) }
 
     LazyColumn(
         state = listState,
@@ -134,7 +140,7 @@ fun SettingsTab(
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         // CONNECTION SETTINGS CARD
-        item(key = "connection_settings") {
+        item(key = "connection_settings", contentType = "section_card") {
             ElevatedSectionCard(
                 title = "الاتصال براوتر H188A",
                 icon = Icons.Rounded.Router,
@@ -178,7 +184,7 @@ fun SettingsTab(
                             label = "عنوان الراوتر (Gateway IP)",
                             keyboardType = KeyboardType.Number,
                             isError = !gatewayValid,
-                            supportingText = if (!gatewayIsPrivate) {
+                            supportingText = if (!gatewayValid) {
                                 "أدخل عنوان شبكة محلية خاص (مثل 192.168.1.1 أو 10.0.0.1)"
                             } else {
                                 null
@@ -195,7 +201,7 @@ fun SettingsTab(
                         )
                         Spacer(Modifier.height(4.dp))
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            gatewayPresets.forEach { presetIp ->
+                            GATEWAY_PRESETS.forEach { presetIp ->
                                 FilterChip(
                                     selected = gatewayIp.trim() == presetIp,
                                     onClick = { gatewayIp = presetIp },
@@ -242,12 +248,17 @@ fun SettingsTab(
                         )
                 }
 
-                if (connectionSettings.hasSavedPassword) {
-                    Spacer(Modifier.height(10.dp))
+                AnimatedVisibility(
+                    visible = connectionSettings.hasSavedPassword,
+                    enter = expandVertically() + fadeIn(),
+                    exit = shrinkVertically() + fadeOut(),
+                ) {
                     Surface(
                         shape = MaterialTheme.shapes.small,
                         color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.6f),
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 10.dp),
                     ) {
                         Row(
                             modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
@@ -276,13 +287,16 @@ fun SettingsTab(
                     }
                 }
 
-                if (testResultMessage != null) {
-                    Spacer(Modifier.height(10.dp))
+                AnimatedVisibility(
+                    visible = testResultMessage != null,
+                    enter = expandVertically() + fadeIn(),
+                    exit = shrinkVertically() + fadeOut(),
+                ) {
                     val isOk = testResultIsSuccess == true
                     AlertBanner(
                         icon = if (isOk) Icons.Rounded.CheckCircle else Icons.Rounded.ErrorOutline,
                         title = if (isOk) "نجح اختبار الاتصال" else "فشل اختبار الاتصال",
-                        message = testResultMessage,
+                        message = testResultMessage.orEmpty(),
                         containerColor = if (isOk) {
                             MaterialTheme.colorScheme.tertiaryContainer
                         } else {
@@ -293,6 +307,7 @@ fun SettingsTab(
                         } else {
                             MaterialTheme.colorScheme.onErrorContainer
                         },
+                        modifier = Modifier.padding(top = 10.dp),
                     )
                 }
 
@@ -338,7 +353,7 @@ fun SettingsTab(
         }
 
         // THEME SELECTOR
-        item(key = "theme_settings") {
+        item(key = "theme_settings", contentType = "section_card") {
             ElevatedSectionCard(
                 title = "المظهر",
                 icon = Icons.Rounded.Palette,
@@ -404,7 +419,7 @@ fun SettingsTab(
         }
 
         // SECURITY OPTIONS
-        item(key = "security_settings") {
+        item(key = "security_settings", contentType = "section_card") {
             ElevatedSectionCard(
                 title = "الأمان والخصوصية",
                 icon = Icons.Rounded.Fingerprint,
@@ -476,7 +491,7 @@ fun SettingsTab(
         }
 
         // SYSTEM ACTIONS (dead placeholder buttons removed)
-        item(key = "system_actions") {
+        item(key = "system_actions", contentType = "section_card") {
             ElevatedSectionCard(
                 title = "إجراءات النظام",
                 icon = Icons.Rounded.PowerSettingsNew,
@@ -554,23 +569,52 @@ fun SettingsTab(
         }
 
         // ABOUT APP
-        item(key = "about_app") {
+        item(key = "about_app", contentType = "section_card") {
             ElevatedSectionCard(
                 title = "حول التطبيق",
                 icon = Icons.Rounded.Info,
             ) {
+                val compatUnread = routerFirmware == null || routerFirmware == "--"
+                val compatOk = routerFirmware?.contains("V2.1.1P9N3_VDF") == true
                 InfoRow("الإصدار", "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})", ltrValue = true)
                 InfoRow("الوضع", if (writesEnabled) "كتابة مفعّلة" else "قراءة فقط (Beta)")
                 InfoRow("الجهاز المستهدف", "Vodafone ZTE ZXHN H188A", ltrValue = true)
                 InfoRow("الفيرموير (من الراوتر)", routerFirmware ?: "--", ltrValue = true)
-                InfoRow(
-                    "حالة التوافق",
-                    when {
-                        routerFirmware == null || routerFirmware == "--" -> "لم يُقرأ بعد"
-                        routerFirmware.contains("V2.1.1P9N3_VDF") -> "متوافق (مع فحص الهاردوير)"
-                        else -> "غير مدعوم"
-                    },
-                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 5.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "حالة التوافق",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    StatusPill(
+                        text = when {
+                            compatUnread -> "لم يُقرأ بعد"
+                            compatOk -> "متوافق (مع فحص الهاردوير)"
+                            else -> "غير مدعوم"
+                        },
+                        containerColor = when {
+                            compatUnread -> MaterialTheme.colorScheme.surfaceContainerHigh
+                            compatOk -> MaterialTheme.colorScheme.tertiaryContainer
+                            else -> MaterialTheme.colorScheme.errorContainer
+                        },
+                        contentColor = when {
+                            compatUnread -> MaterialTheme.colorScheme.onSurfaceVariant
+                            compatOk -> MaterialTheme.colorScheme.onTertiaryContainer
+                            else -> MaterialTheme.colorScheme.onErrorContainer
+                        },
+                        dotColor = when {
+                            compatUnread -> null
+                            compatOk -> ext.onlineDot
+                            else -> MaterialTheme.colorScheme.error
+                        },
+                    )
+                }
                 Spacer(Modifier.height(10.dp))
                 OutlinedButton(
                     onClick = onCopyDiagnostics,
