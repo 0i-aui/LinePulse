@@ -1,0 +1,38 @@
+name: Compatibility Report
+description: Share a sanitized diagnostics report for a Vodafone ZTE ZXHN H188A firmware view
+title: "[Compat]: "
+labels: ["compatibility"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        > **Privacy Warning / تحذير خصوصية:** Only paste the names-only output from **«نسخ التشخيص»**. Never attach raw `.har` files, passwords, tokens, cookies, MAC addresses, serial numbers, or SSIDs.
+  - type: input
+    id: app_version
+    attributes:
+      label: App Version
+      placeholder: v0.9.0 (12)
+    validations:
+      required: true
+  - type: input
+    id: firmware
+    attributes:
+      label: SoftwareVer / HardwareVer
+      placeholder: H188A V2.1.1P9N3_VDF / V2.1.1
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Output of «نسخ التشخيص»
+      description: Paste the LTR structural report copied from the app.
+      render: text
+    validations:
+      required: true
+  - type: checkboxes
+    id: privacy_check
+    attributes:
+      label: Privacy Checklist
+      options:
+        - label: I confirm this report contains names/structure only (no secrets, tokens, cookies, MACs, serial numbers, or personal IPs/SSIDs).
+          required: true
