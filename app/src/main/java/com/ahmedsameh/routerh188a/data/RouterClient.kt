@@ -13,7 +13,7 @@ package com.ahmedsameh.routerh188a.data
  */
 interface RouterClient {
     /**
-     * False in the 0.9.0 read-only build. When false, every write
+     * False in the 0.9.1 read-only build. When false, every write
      * method must fail closed with an honest Arabic message instead of
      * touching the router.
      */

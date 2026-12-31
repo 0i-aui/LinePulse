@@ -22,7 +22,7 @@
 
   <p>
     <a href="#features">Features</a> &bull;
-    <a href="#whats-new-in-v090">What's New</a> &bull;
+    <a href="#whats-new-in-v09x">What's New</a> &bull;
     <a href="#security--privacy">Security</a> &bull;
     <a href="#download--verify">Download</a> &bull;
     <a href="#architecture">Architecture</a> &bull;
@@ -35,7 +35,7 @@
 ---
 
 > [!IMPORTANT]
-> **Read-Only Mode (`v0.9.0` / `versionCode 12`)**
+> **Read-Only Mode (`v0.9.1` / `versionCode 13`)**
 >
 > LinePulse connects directly to your router over **HTTPS inside your local LAN** and does **not** modify router settings in this release. All router write actions (Wi-Fi edits, DNS changes, MAC blocking, reboot) remain intentionally disabled until their exact firmware requests are verified and proven on real hardware. See [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md) for the evidence matrix.
 
@@ -49,8 +49,9 @@
 
 *(باختصار: تطبيق مفتوح المصدر وخالٍ تمامًا من الخوادم الوسيطة أو التتبع، يتصل بالراوتر محليًا عبر HTTPS فقط لمراقبة خط DSL، شبكات الواي فاي، الأجهزة المتصلة، جدار الحماية، وأدوات فحص الشبكة المحلية.)*
 
-## What's New in v0.9.0
+## What's New in v0.9.x
 
+- **v0.9.1 — Security & Toolchain Hardening:** Rebuilt on **Gradle `8.14.9`** (patched against Gradle 8.x advisories), **AGP `8.11.2`**, **Kotlin `2.2.21`**, and **`androidx.core-ktx:1.16.0`**; upgraded all CI/release GitHub Actions to SHA-pinned **Node 24** releases; added [`SECURITY.md`](SECURITY.md), [`CONTRIBUTING.md`](CONTRIBUTING.md), Dependabot, and privacy-first issue templates; purged historical HAR/AI Studio artifacts from git history.
 - **Firewall & Wi-Fi ACL (read-only):** Reads firewall protection level / `AntiAttack` status and Wi-Fi MAC filter policies & rules per SSID.
 - **LAN Subnet & Port Scanner:** Pure local `/24` RFC 1918 discovery and common TCP port inspection with risky-port highlights (e.g., Telnet, FTP, SMB, RDP, TR-069).
 - **Offline MAC Vendor Lookup:** Built-in IEEE OUI database to identify common manufacturers and flag locally-administered (randomized privacy) MAC addresses.

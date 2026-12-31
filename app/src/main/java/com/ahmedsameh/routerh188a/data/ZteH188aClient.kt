@@ -13,7 +13,7 @@ import java.io.IOException
  * browser capture. See ZteRouterSession for transport/session rules and
  * docs/COMPATIBILITY.md for what is/isn't proven.
  *
- * Read-only policy (0.9.0): read-only for router configuration. Firmware gate
+ * Read-only policy (0.9.1): read-only for router configuration. Firmware gate
  * first — a missing or different SoftwareVer/HardwareVer means "unsupported",
  * and router writes stay disabled until verified on the real router.
  */
