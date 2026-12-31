@@ -582,6 +582,11 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
         return _uiState.value.deviceAliases[normalized] ?: device.name
     }
 
+    /** Returns a names-only LTR diagnostics report (no secrets, tokens, MACs, SSIDs, or IPs). */
+    fun diagnosticsReport(): String =
+        (activeClient as? ZteH188aClient)?.diagnosticsReport()
+            ?: "LinePulse Diagnostics (names only)\npageType: NO_CLIENT"
+
     /** Clears the first-use certificate pin (new/replaced router). */
     fun clearCertificatePin() {
         credentialsStore.clearCertificatePin()

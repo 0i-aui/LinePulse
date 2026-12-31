@@ -463,4 +463,121 @@ class ZteH188aParserTest {
             ZteH188aParser.isSupportedDevice(good + ("HardwareVer" to "V2.1.1.2")),
         )
     }
+
+    @Test
+    fun classifyPostLoginPage_identifiesAllGateTypes() {
+        val loginHtml = "<html><title>Login</title><form id=\"fLogin\"><input id=\"Frm_Username\"><input id=\"Frm_Password\"></form></html>"
+        assertEquals(ZteH188aParser.PageType.LOGIN, ZteH188aParser.classifyPostLoginPage(loginHtml).pageType)
+
+        val mainHtml = "<html><title>ZXHN H188A</title><div id=\"homeWrapper\"></div>" +
+            "<script>var menuTreeJSON = [{\"id\":\"homePage\"},{\"id\":\"dslWanStatus\"}];</script></html>"
+        val mainCls = ZteH188aParser.classifyPostLoginPage(mainHtml)
+        assertEquals(ZteH188aParser.PageType.MAIN, mainCls.pageType)
+        assertEquals(listOf("homePage", "dslWanStatus"), mainCls.discoveredViewIds)
+
+        val changePwdCancelHtml = "<html><title>ZXHN H188A</title><form id=\"fLogin\">" +
+            "<input id=\"action\" name=\"action\"><input id=\"_sessionTOKEN\" name=\"_sessionTOKEN\" value=\"tok\">" +
+            "<input id=\"Username\" name=\"Username\" value=\"vodafone\">" +
+            "<input id=\"Password\" name=\"Password\"><input id=\"NewPassword\" name=\"NewPassword\">" +
+            "<button id=\"Btn_custom_skip\"></button><button id=\"Btn_cancel\"></button></form>" +
+            "<script>skipWizard_data IF_ACTION=skip; login_changepwd changepwd_cancel; attr(\"encode\", \"1\");</script></html>"
+        val cpCls = ZteH188aParser.classifyPostLoginPage(changePwdCancelHtml)
+        assertEquals(ZteH188aParser.PageType.CHANGE_PASSWORD, cpCls.pageType)
+        assertTrue(cpCls.hasSkipWizardAction)
+        assertTrue(cpCls.hasChangePwdCancel)
+        assertTrue(cpCls.hasEncodeAttrInJs)
+        assertEquals("tok", cpCls.sessionTokenField)
+        assertEquals("vodafone", cpCls.usernameField)
+
+        val changePwdNoCancelHtml = "<html><form id=\"fLogin\"><input id=\"Password\"><input id=\"NewPassword\"></form>" +
+            "<script>login_changepwd</script></html>"
+        val cpNoCancel = ZteH188aParser.classifyPostLoginPage(changePwdNoCancelHtml)
+        assertEquals(ZteH188aParser.PageType.CHANGE_PASSWORD, cpNoCancel.pageType)
+        assertFalse(cpNoCancel.hasChangePwdCancel)
+
+        val wizardHtml = "<html><div id=\"wizard_wrapper\"><button id=\"Btn_custom_skip\"></button></div>" +
+            "<script>skipWizard_data IF_ACTION=skip</script></html>"
+        val wizCls = ZteH188aParser.classifyPostLoginPage(wizardHtml)
+        assertEquals(ZteH188aParser.PageType.WIZARD, wizCls.pageType)
+        assertTrue(wizCls.hasSkipWizardAction)
+
+        val anotherUserHtml = "<html><div id=\"confirmLayer\"><span id=\"confirmMsg\">Another user is already logged in.</span></div></html>"
+        assertEquals(ZteH188aParser.PageType.ANOTHER_USER, ZteH188aParser.classifyPostLoginPage(anotherUserHtml).pageType)
+    }
+
+    @Test
+    fun isViewNotFoundPage_detects404WithoutFalsePositives() {
+        val page404 = "<html><body><div id=\"blackMask\"></div><div id=\"tipLayer\">404 Not Found</div></body></html>"
+        assertTrue(ZteH188aParser.isViewNotFoundPage(page404))
+
+        val normalWithToken = "<html><div id=\"blackMask\"></div><div id=\"tipLayer\">404</div>" +
+            "<script>var _sessionTmpToken = \"\\x31\\x32\\x33\\x34\";</script></html>"
+        assertFalse(ZteH188aParser.isViewNotFoundPage(normalWithToken))
+
+        val normalWithLua = "<html><div id=\"tipLayer\"></div><script>/_type=menuData&_tag=dsl_interface_status_lua.lua</script></html>"
+        assertFalse(ZteH188aParser.isViewNotFoundPage(normalWithLua))
+    }
+
+    @Test
+    fun discoveryHelpers_extractMenuViewIdsAndLuaTags() {
+        val homeHtml = "<script>var menuTreeJSON = [{\"id\":\"homePage\"}];</script>" +
+            "<script>var menuTreeJSON = [{\"id\":\"homePage\"},{\"id\":\"wlanBasic\"},{\"id\":\"localNetStatus\"}];</script>" +
+            "<script>menuTreeObj = new MenuTreeClass([{\"id\":\"ethWanStatus\"}]);</script>" +
+            "<a href=\"/?_type=menuView&_tag=statusMgr\">Status</a>"
+        assertEquals(
+            listOf("homePage", "wlanBasic", "localNetStatus", "ethWanStatus", "statusMgr"),
+            ZteH188aParser.discoverMenuViewIds(homeHtml),
+        )
+
+        val viewHtml = "<script>var u='/?_type=menuData&_tag=wan_internet_lua.lua&TypeUplink=1&pageType=1';" +
+            "var v='dsl_interface_status_lua.lua';</script>"
+        val tags = ZteH188aParser.extractLuaDataTags(viewHtml)
+        assertTrue(tags.contains("wan_internet_lua.lua&TypeUplink=1&pageType=1"))
+        assertTrue(tags.contains("dsl_interface_status_lua.lua"))
+    }
+
+    @Test
+    fun parseWifiSettings_joinsHarWlanStatusObjects() {
+        val statusXml = "<ajax_response_xml_root>" +
+            "<OBJ_WLANSETTING_ID>" +
+            instance("DEV.WIFI.RD1", "Band" to "2.4GHz") +
+            instance("DEV.WIFI.RD2", "Band" to "5GHz") +
+            "</OBJ_WLANSETTING_ID>" +
+            "<OBJ_WLANCONFIGDRV_ID>" +
+            instance("DEV.WIFI.AP1", "ChannelInUsed" to "8", "RealRF" to "1") +
+            instance("DEV.WIFI.AP5", "ChannelInUsed" to "36", "RealRF" to "1") +
+            "</OBJ_WLANCONFIGDRV_ID>" +
+            "<OBJ_WLANAP_ID>" +
+            instance("DEV.WIFI.AP1", "WLANViewName" to "DEV.WIFI.RD1", "ESSID" to "Har24", "Enable" to "1", "WPAAuthMode" to "WPA2PSK", "WPAEncryptType" to "AES") +
+            instance("DEV.WIFI.AP5", "WLANViewName" to "DEV.WIFI.RD2", "ESSID" to "Har5", "Enable" to "1", "WPAAuthMode" to "WPA2PSK", "WPAEncryptType" to "AES") +
+            "</OBJ_WLANAP_ID>" +
+            "</ajax_response_xml_root>"
+        val wifi = ZteH188aParser.parseWifiSettings(statusXml, "")
+        assertEquals("Har24", wifi.ssid)
+        assertEquals("8", wifi.channel)
+        assertEquals("Har5", wifi.ssid5g)
+        assertEquals("36", wifi.channel5g)
+        assertEquals("2.4 GHz + 5 GHz", wifi.band)
+        assertTrue(wifi.enabled)
+        assertTrue(wifi.enabled5g)
+    }
+
+    @Test
+    fun parseDevices_supportsAccessDevAndWlanAdObjects() {
+        val xmlBody = "<ajax_response_xml_root>" +
+            "<OBJ_ACCESSDEV_ID>" +
+            instance("DEV.AD1", "HostName" to "Phone", "AliasName" to "MyPhone", "IPAddress" to "192.168.1.5", "MACAddress" to "AA:BB:CC:DD:EE:11") +
+            "</OBJ_ACCESSDEV_ID>" +
+            "<OBJ_WLAN_AD_ID>" +
+            instance("DEV.WAD1", "AliasName" to "Tablet", "IPAddress" to "192.168.1.6", "MACAddress" to "AA:BB:CC:DD:EE:22", "SSID" to "Home24") +
+            "</OBJ_WLAN_AD_ID>" +
+            "</ajax_response_xml_root>"
+        val devices = ZteH188aParser.parseDevices(xmlBody)
+        assertEquals(2, devices.size)
+        assertEquals("Phone", devices[0].name)
+        assertEquals("AA:BB:CC:DD:EE:11", devices[0].macAddress)
+        assertEquals("Tablet", devices[1].name)
+        assertEquals("AA:BB:CC:DD:EE:22", devices[1].macAddress)
+        assertEquals(listOf("OBJ_ACCESSDEV_ID", "OBJ_WLAN_AD_ID"), ZteH188aParser.extractXmlObjectNames(xmlBody))
+    }
 }

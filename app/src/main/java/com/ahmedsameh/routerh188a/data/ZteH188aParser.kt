@@ -51,6 +51,28 @@ object ZteH188aParser {
         setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE),
     )
 
+    private val xmlObjectBlockRegex = Regex(
+        """<(OBJ_[A-Z0-9_]+)>([\s\S]*?)</\1>""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private val xmlObjectNameRegex = Regex("""<(OBJ_[A-Z0-9_]+)\s*/?>""", RegexOption.IGNORE_CASE)
+
+    private val styleBlockRegex = Regex("""<style\b[^>]*>[\s\S]*?</style>""", RegexOption.IGNORE_CASE)
+    private val scriptBlockRegex = Regex("""<script\b[^>]*>[\s\S]*?</script>""", RegexOption.IGNORE_CASE)
+    private val htmlTagRegex = Regex("""<[^>]+>""")
+    private val htmlTitleRegex = Regex("""<title\b[^>]*>([\s\S]*?)</title>""", RegexOption.IGNORE_CASE)
+    private val htmlIdRegex = Regex("""\bid\s*=\s*["']([A-Za-z][A-Za-z0-9_-]{0,63})["']""", RegexOption.IGNORE_CASE)
+    private val inputTagRegex = Regex("""<input\b[^>]*>""", RegexOption.IGNORE_CASE)
+    private val formTagRegex = Regex("""<form\b[^>]*>""", RegexOption.IGNORE_CASE)
+    private val attrValueRegex = Regex("""\b([A-Za-z_:][A-Za-z0-9_.:-]*)\s*=\s*["']([^"']*)["']""")
+    private val menuTreeJsonRegex = Regex("""var\s+menuTreeJSON\s*=\s*(\[[\s\S]*?\])\s*;""")
+    private val menuTreeObjInlineRegex = Regex("""menuTreeObj\s*=\s*new\s+MenuTreeClass\s*\(\s*(\[[\s\S]*?\])\s*\)""")
+    private val menuTreeIdRegex = Regex(""""id"\s*:\s*"([A-Za-z0-9_-]+)"""")
+    private val menuViewLinkRegex = Regex("""_type=menuView&_tag=([A-Za-z0-9_-]+)""")
+    private val menuDataTagRegex = Regex("""_type=menuData&_tag=([A-Za-z0-9_.-]+_lua\.lua(?:&(?:TypeUplink|pageType|InstNum)=[A-Za-z0-9_-]+)*)""")
+    private val bareLuaTagRegex = Regex("""\b([A-Za-z0-9_]+_lua\.lua)\b""")
+
     private val ajaxRootRegex = Regex(
         """<ajax_response_xml_root>\s*([^<]*?)\s*</ajax_response_xml_root>""",
         RegexOption.IGNORE_CASE,
@@ -87,6 +109,226 @@ object ZteH188aParser {
         data object Success : ActionResult
         data object SessionExpired : ActionResult
         data class Error(val message: String) : ActionResult
+    }
+
+    enum class PageType {
+        LOGIN,
+        MAIN,
+        WIZARD,
+        CHANGE_PASSWORD,
+        ANOTHER_USER,
+        UNKNOWN,
+    }
+
+    data class GatePageClassification(
+        val pageType: PageType,
+        val title: String,
+        val elementIds: List<String>,
+        val hasSkipWizardAction: Boolean,
+        val hasChangePwdCancel: Boolean,
+        val hasEncodeAttrInJs: Boolean,
+        val sessionTokenField: String?,
+        val usernameField: String?,
+        val discoveredViewIds: List<String>,
+        val skipWizardActionParam: String? = null,
+    )
+
+    /**
+     * Classifies a router HTML page (typically post-login GET /) using real
+     * DOM forms, inputs, element ids, and page JS bindings rather than loose
+     * keyword matching. CSS/JS blocks are stripped before element inspection.
+     */
+    fun classifyPostLoginPage(html: String): GatePageClassification {
+        if (html.isBlank()) {
+            return GatePageClassification(
+                pageType = PageType.UNKNOWN,
+                title = "",
+                elementIds = emptyList(),
+                hasSkipWizardAction = false,
+                hasChangePwdCancel = false,
+                hasEncodeAttrInJs = false,
+                sessionTokenField = null,
+                usernameField = null,
+                discoveredViewIds = emptyList(),
+            )
+        }
+        val title = htmlTitleRegex.find(html)?.groupValues?.get(1)
+            ?.let(::decodeXmlEntities)
+            ?.trim()
+            ?.take(60)
+            .orEmpty()
+
+        val htmlNoStyle = styleBlockRegex.replace(html, " ")
+        val htmlBodyOnly = scriptBlockRegex.replace(htmlNoStyle, " ")
+        val scriptsOnly = scriptBlockRegex.findAll(html).joinToString("\n") { it.value }
+
+        val elementIds = htmlIdRegex.findAll(htmlBodyOnly)
+            .map { it.groupValues[1] }
+            .distinct()
+            .take(80)
+            .toList()
+        val idSet = elementIds.map { it.lowercase(Locale.US) }.toSet()
+
+        val forms = formTagRegex.findAll(htmlBodyOnly).map { parseHtmlAttrs(it.value) }.toList()
+        val inputs = inputTagRegex.findAll(htmlBodyOnly).map { parseHtmlAttrs(it.value) }.toList()
+        val inputIds = inputs.mapNotNull { it["id"]?.lowercase(Locale.US) }.toSet()
+        val inputNames = inputs.mapNotNull { it["name"]?.lowercase(Locale.US) }.toSet()
+
+        val hasFrmUsername = "frm_username" in inputIds || "frm_username" in inputNames
+        val hasFrmPassword = "frm_password" in inputIds || "frm_password" in inputNames
+        val hasFLoginForm = forms.any {
+            it["id"].equals("fLogin", ignoreCase = true) || it["name"].equals("fLogin", ignoreCase = true)
+        }
+        val hasNewPasswordInput = "newpassword" in inputIds || "newpassword" in inputNames
+        val hasPasswordInput = "password" in inputIds || "password" in inputNames
+        val hasActionInput = "action" in inputIds || "action" in inputNames
+
+        val hasBtnCancel = "btn_cancel" in idSet || "btn_cancel" in inputIds
+        val hasBtnCustomSkip = "btn_custom_skip" in idSet || "btn_custom_skip" in inputIds
+        val hasWizardWrapper = "wizard_wrapper" in idSet || forms.any {
+            it["id"]?.contains("wizard", ignoreCase = true) == true
+        }
+
+        val hasSkipWizardJs = scriptsOnly.contains("skipWizard_data") &&
+            scriptsOnly.contains("IF_ACTION=skip")
+        val skipWizardActionParam = if (hasSkipWizardJs) "skip" else null
+
+        val hasChangePwdJs = scriptsOnly.contains("login_changepwd")
+        val hasChangePwdCancelJs = hasChangePwdJs && scriptsOnly.contains("changepwd_cancel")
+        val hasEncodeAttrInJs = inputs.any {
+            it["id"].equals("Password", ignoreCase = true) && it["encode"] == "1"
+        } || Regex("""attr\(\s*["']encode["']\s*,\s*["']1["']\s*\)""").containsMatchIn(scriptsOnly)
+
+        val sessionTokenField = inputs.firstOrNull {
+            it["name"] == "_sessionTOKEN" || it["id"] == "_sessionTOKEN"
+        }?.get("value")?.takeIf { it.isNotBlank() }
+
+        val usernameField = inputs.firstOrNull {
+            it["name"].equals("Username", ignoreCase = true) || it["id"].equals("Username", ignoreCase = true)
+        }?.get("value")?.let(::decodeXmlEntities)?.trim()?.takeIf { it.isNotEmpty() }
+
+        val discoveredViewIds = discoverMenuViewIds(html)
+
+        val hasMainMarkers = "homewrapper" in idSet ||
+            "mainnavigator" in idSet ||
+            "commpagecontainer" in idSet ||
+            (discoveredViewIds.isNotEmpty() && !hasFLoginForm && !hasFrmUsername && !hasWizardWrapper)
+
+        val visibleText = htmlTagRegex.replace(htmlBodyOnly, " ")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+            .lowercase(Locale.US)
+
+        val hasAnotherUserPrompt = !hasFrmUsername &&
+            !hasMainMarkers &&
+            ("login_error_span" in idSet || "login_warn_span" in idSet || "confirmmsg" in idSet || "confirmlayer" in idSet || "preempt" in idSet) &&
+            (
+                visibleText.contains("another user") ||
+                    visibleText.contains("already logged") ||
+                    visibleText.contains("already login") ||
+                    visibleText.contains("preempt") ||
+                    visibleText.contains("logged in elsewhere") ||
+                    visibleText.contains("other user")
+                )
+
+        val pageType = when {
+            hasFrmUsername || (hasFrmPassword && !hasNewPasswordInput && !hasChangePwdJs) -> PageType.LOGIN
+            (hasFLoginForm && (hasNewPasswordInput || (hasPasswordInput && hasActionInput && hasChangePwdJs))) ||
+                (hasNewPasswordInput && hasChangePwdJs) -> PageType.CHANGE_PASSWORD
+            hasAnotherUserPrompt -> PageType.ANOTHER_USER
+            hasWizardWrapper || (hasBtnCustomSkip && hasSkipWizardJs && !hasMainMarkers) -> PageType.WIZARD
+            hasMainMarkers -> PageType.MAIN
+            else -> PageType.UNKNOWN
+        }
+
+        return GatePageClassification(
+            pageType = pageType,
+            title = title,
+            elementIds = elementIds,
+            hasSkipWizardAction = (hasBtnCustomSkip || hasWizardWrapper) && hasSkipWizardJs,
+            hasChangePwdCancel = hasBtnCancel && hasChangePwdCancelJs,
+            hasEncodeAttrInJs = hasEncodeAttrInJs,
+            sessionTokenField = sessionTokenField,
+            usernameField = usernameField,
+            discoveredViewIds = discoveredViewIds,
+            skipWizardActionParam = skipWizardActionParam,
+        )
+    }
+
+    /**
+     * Detects a ZTE 404 menuView page (returned instead of a missing menu view).
+     * Never matches a normal page that merely includes tipLayer/blackMask in its
+     * shared chrome without a 404 indicator.
+     */
+    fun isViewNotFoundPage(html: String): Boolean {
+        if (html.isBlank()) return false
+        val hasToken = extractSessionTmpToken(html) != null
+        val hasLuaTag = menuDataTagRegex.containsMatchIn(html) || bareLuaTagRegex.containsMatchIn(html)
+        if (hasToken || hasLuaTag) return false
+        if (html.contains("404 Not Found", ignoreCase = true)) return true
+        val htmlBodyOnly = scriptBlockRegex.replace(styleBlockRegex.replace(html, " "), " ")
+        val hasChrome = htmlBodyOnly.contains("tipLayer") && htmlBodyOnly.contains("blackMask")
+        return hasChrome && Regex("""\b404\b""").containsMatchIn(htmlBodyOnly)
+    }
+
+    /**
+     * Discovers menuView IDs from menuTreeJSON and literal `_type=menuView&_tag=` links.
+     */
+    fun discoverMenuViewIds(html: String): List<String> {
+        val ids = linkedSetOf<String>()
+        menuTreeJsonRegex.findAll(html).forEach { block ->
+            menuTreeIdRegex.findAll(block.groupValues[1]).forEach { match ->
+                ids += match.groupValues[1]
+            }
+        }
+        menuTreeObjInlineRegex.findAll(html).forEach { block ->
+            menuTreeIdRegex.findAll(block.groupValues[1]).forEach { match ->
+                ids += match.groupValues[1]
+            }
+        }
+        menuViewLinkRegex.findAll(html).forEach { match ->
+            ids += match.groupValues[1]
+        }
+        return ids.toList()
+    }
+
+    /**
+     * Discovers `.lua` data tags referenced inside a menuView HTML page.
+     * Preserves literal query suffixes such as `&TypeUplink=1&pageType=1` when present.
+     */
+    fun extractLuaDataTags(viewHtml: String): List<String> {
+        if (viewHtml.isBlank()) return emptyList()
+        val tags = linkedSetOf<String>()
+        menuDataTagRegex.findAll(viewHtml).forEach { match ->
+            tags += match.groupValues[1]
+        }
+        bareLuaTagRegex.findAll(viewHtml).forEach { match ->
+            val bare = match.groupValues[1]
+            if (tags.none { it == bare || it.startsWith("$bare&") }) {
+                tags += bare
+            }
+        }
+        return tags.toList()
+    }
+
+    /**
+     * Extracts XML `OBJ_*` object names only (never field values) for safe diagnostics.
+     */
+    fun extractXmlObjectNames(xml: String): List<String> {
+        if (xml.isBlank()) return emptyList()
+        return xmlObjectNameRegex.findAll(xml)
+            .map { it.groupValues[1].uppercase(Locale.US) }
+            .distinct()
+            .sorted()
+            .toList()
+    }
+
+    private fun parseHtmlAttrs(tag: String): Map<String, String> {
+        val attrs = linkedMapOf<String, String>()
+        for (m in attrValueRegex.findAll(tag)) {
+            attrs[m.groupValues[1].lowercase(Locale.US)] = m.groupValues[2]
+        }
+        return attrs
     }
 
     fun sha256Hex(input: String): String {
@@ -402,8 +644,53 @@ object ZteH188aParser {
      * Router-absent 5 GHz simply yields nulls — never invented values.
      */
     fun parseWifiSettings(statusXml: String, basicOnOffXml: String): WifiSettings {
-        val apns = parseXmlInstances(statusXml)
-            .filter { it["_InstID"]?.contains("APN", ignoreCase = true) == true }
+        val statusObjects = parseXmlObjectBlocks(statusXml)
+        val allStatusInstances = parseXmlInstances(statusXml)
+
+        val settingInstances = statusObjects["OBJ_WLANSETTING_ID"] ?: emptyList()
+        val bandByRd = mutableMapOf<String, String>()
+        for (inst in settingInstances) {
+            val id = inst["_InstID"]?.trim().orEmpty()
+            val band = inst["Band"]?.trim().orEmpty()
+            if (id.isNotEmpty() && band.isNotEmpty()) {
+                bandByRd[id] = band
+            }
+        }
+
+        val drvInstances = statusObjects["OBJ_WLANCONFIGDRV_ID"] ?: emptyList()
+        val drvByAp = mutableMapOf<String, Map<String, String>>()
+        for (inst in drvInstances) {
+            val id = inst["_InstID"]?.trim().orEmpty()
+            if (id.isNotEmpty()) {
+                drvByAp[id] = inst
+            }
+        }
+
+        val apnCandidates = statusObjects["OBJ_WLANAP_ID"]
+            ?: allStatusInstances.filter {
+                val id = it["_InstID"].orEmpty()
+                id.contains("APN", ignoreCase = true) || id.contains(".AP", ignoreCase = true)
+            }
+
+        val apns = apnCandidates.map { inst ->
+            val id = inst["_InstID"]?.trim().orEmpty()
+            val viewName = inst["WLANViewName"]?.trim().orEmpty()
+            val resolvedBand = inst["Band"]?.trim()?.takeIf { it.isNotEmpty() }
+                ?: bandByRd[viewName]
+            val drv = drvByAp[id]
+            val resolvedChannel = inst["ChannelInUsed"]?.trim()?.takeIf { it.isNotEmpty() }
+                ?: drv?.get("ChannelInUsed")?.trim()?.takeIf { it.isNotEmpty() }
+            if (resolvedBand == null && resolvedChannel == null) {
+                inst
+            } else {
+                buildMap {
+                    putAll(inst)
+                    if (resolvedBand != null) put("Band", resolvedBand)
+                    if (resolvedChannel != null) put("ChannelInUsed", resolvedChannel)
+                }
+            }
+        }
+
         fun is5g(inst: Map<String, String>): Boolean =
             inst["Band"]?.contains("5", ignoreCase = true) == true
         fun is24g(inst: Map<String, String>): Boolean =
@@ -466,25 +753,77 @@ object ZteH188aParser {
     }
 
     /**
-     * Connected devices from dhcp4s_dhcphostinfo_m.lua DHCP lease table.
-     * Presence in the lease table is treated as connected (documented
-     * assumption). Blocked state is NOT derivable from the capture, so
-     * isBlocked stays false in the beta.
+     * Parses XML instances grouped by enclosing `OBJ_*` block name.
+     */
+    fun parseXmlObjectBlocks(xml: String): Map<String, List<Map<String, String>>> {
+        if (xml.isBlank()) return emptyMap()
+        val out = linkedMapOf<String, MutableList<Map<String, String>>>()
+        for (m in xmlObjectBlockRegex.findAll(xml)) {
+            val objName = m.groupValues[1].uppercase(Locale.US)
+            val body = m.groupValues[2]
+            val parsed = parseXmlInstances(body)
+            if (parsed.isNotEmpty()) {
+                out.getOrPut(objName) { mutableListOf() }.addAll(parsed)
+            }
+        }
+        return out
+    }
+
+    /**
+     * Connected devices from:
+     * - `dhcp4s_dhcphostinfo_m.lua` (`OBJ_DHCPHOSTINFO_ID.*`)
+     * - `accessdev_ssiddev_lua.lua` / `accessdev_landevs_lua.lua` / `accessdev_homepage_lua.lua` /
+     *   `wlan_homepage_lua.lua` (`OBJ_ACCESSDEV_ID`)
+     * - `OBJ_WLAN_AD_ID`
+     *
+     * Presence in the table is treated as connected (documented assumption).
+     * Blocked state is NOT derivable from the capture, so isBlocked stays false.
      */
     fun parseDevices(hostinfoXml: String): List<ConnectedDevice> {
+        val objects = parseXmlObjectBlocks(hostinfoXml)
+        val candidates: List<Map<String, String>> = buildList {
+            objects["OBJ_DHCPHOSTINFO_ID"]?.let(::addAll)
+            objects["OBJ_ACCESSDEV_ID"]?.let(::addAll)
+            objects["OBJ_WLAN_AD_ID"]?.let(::addAll)
+            if (isEmpty()) {
+                addAll(parseXmlInstances(hostinfoXml))
+            }
+        }
+
         val seen = mutableSetOf<String>()
         val out = mutableListOf<ConnectedDevice>()
-        for (inst in parseXmlInstances(hostinfoXml)) {
-            val macRaw = inst["OBJ_DHCPHOSTINFO_ID.MACAddr"]?.trim().orEmpty()
+        for (inst in candidates) {
+            val macRaw = firstNonBlank(
+                inst["OBJ_DHCPHOSTINFO_ID.MACAddr"],
+                inst["MACAddress"],
+                inst["MACAddr"],
+            )
             if (macRaw.isEmpty() || !NetworkValidators.isValidMac(macRaw)) continue
             val mac = NetworkValidators.normalizeMac(macRaw)
             if (!seen.add(mac)) continue
-            val ip = inst["OBJ_DHCPHOSTINFO_ID.IPAddr"]?.trim().orEmpty()
+            val ip = firstNonBlank(
+                inst["OBJ_DHCPHOSTINFO_ID.IPAddr"],
+                inst["IPAddress"],
+                inst["IPAddr"],
+            )
+            val name = firstNonBlank(
+                inst["OBJ_DHCPHOSTINFO_ID.HostName"],
+                inst["HostName"],
+                inst["AliasName"],
+                inst["Alias"],
+            ).ifEmpty { "جهاز" }
+            val connType = firstNonBlank(
+                inst["OBJ_DHCPHOSTINFO_ID.PhyPortName"],
+                inst["PhyPortName"],
+                inst["PortName"],
+                inst["InterfaceName"],
+                inst["SSID"],
+            ).ifEmpty { "--" }
             out += ConnectedDevice(
-                name = inst["OBJ_DHCPHOSTINFO_ID.HostName"]?.trim()?.takeIf { it.isNotEmpty() } ?: "جهاز",
+                name = name,
                 macMasked = maskMac(mac),
                 ipMasked = if (ip.isEmpty()) "--" else maskIp(ip),
-                connectionType = inst["OBJ_DHCPHOSTINFO_ID.PhyPortName"]?.trim()?.takeIf { it.isNotEmpty() } ?: "--",
+                connectionType = connType,
                 macAddress = mac,
                 ipAddress = ip,
                 isBlocked = false,
@@ -493,6 +832,9 @@ object ZteH188aParser {
         }
         return out
     }
+
+    private fun firstNonBlank(vararg values: String?): String =
+        values.firstOrNull { !it.isNullOrBlank() }?.trim().orEmpty()
 
     data class DnsInfo(
         val primary: String,

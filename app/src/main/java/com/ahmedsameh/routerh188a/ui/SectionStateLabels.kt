@@ -10,6 +10,7 @@ internal object SectionStateLabels {
 
     const val FAILED_TEXT = "تعذرت القراءة"
     const val UNKNOWN_TEXT = "غير معروف"
+    const val UNSUPPORTED_TEXT = "غير مدعوم"
 
     fun sectionDisplayName(key: String): String = when (key) {
         "status" -> "حالة الجهاز"
@@ -28,18 +29,21 @@ internal object SectionStateLabels {
         SectionState.LOADED -> loadedValue
         SectionState.FAILED -> FAILED_TEXT
         SectionState.UNKNOWN -> UNKNOWN_TEXT
+        SectionState.UNSUPPORTED -> UNSUPPORTED_TEXT
     }
 
     fun formatDevicesCountLabel(state: SectionState, count: Int): String = when (state) {
         SectionState.LOADED -> count.toString()
         SectionState.FAILED -> FAILED_TEXT
         SectionState.UNKNOWN -> UNKNOWN_TEXT
+        SectionState.UNSUPPORTED -> UNSUPPORTED_TEXT
     }
 
     fun formatDevicesHeaderTitle(state: SectionState, count: Int): String = when (state) {
         SectionState.LOADED -> "الأجهزة المتصلة ($count)"
         SectionState.FAILED -> "الأجهزة المتصلة ($FAILED_TEXT)"
         SectionState.UNKNOWN -> "الأجهزة المتصلة ($UNKNOWN_TEXT)"
+        SectionState.UNSUPPORTED -> "الأجهزة المتصلة ($UNSUPPORTED_TEXT)"
     }
 
     fun formatWifiBandPillLabel(
@@ -49,6 +53,7 @@ internal object SectionStateLabels {
         radioState: SectionState,
     ): String = when {
         statusState == SectionState.FAILED -> "$bandLabel: $FAILED_TEXT"
+        statusState == SectionState.UNSUPPORTED -> "$bandLabel: $UNSUPPORTED_TEXT"
         statusState == SectionState.UNKNOWN -> "$bandLabel: $UNKNOWN_TEXT"
         radioState != SectionState.LOADED -> "$bandLabel: الحالة غير مؤكدة"
         enabled -> "$bandLabel مفعّل"

@@ -75,6 +75,15 @@ class ZteRouterSession(
         val lockingTimeSeconds: Int = 0,
         val shouldLatch: Boolean = true,
     ) : IOException(message)
+
+    /**
+     * Raised when a menuView returns a 404 page or a section is rejected by the
+     * router while the session itself is still alive. Never triggers a relogin.
+     */
+    class ViewUnsupportedException(
+        val viewTag: String,
+        message: String = "هذا القسم ($viewTag) غير مدعوم على إصدار الفيرموير الحالي.",
+    ) : IOException(message)
     private val queueMutex = Mutex()
     private val authMutex = Mutex()
     private val cookies = ConcurrentHashMap<String, String>()
@@ -205,11 +214,74 @@ class ZteRouterSession(
     /** Field names (never values) of the last login response, for diagnose(). */
     @Volatile private var lastLoginShape = "-"
     @Volatile private var lastHomeShape = "-"
+    @Volatile private var lastPageType = "UNKNOWN"
+    @Volatile private var lastPageTitle = ""
+    @Volatile private var lastElementIds: List<String> = emptyList()
+    @Volatile private var lastGateAction = "none"
+    @Volatile private var discoveredViewIds: List<String> = emptyList()
+    private val discoveredLuaTagsByView = ConcurrentHashMap<String, List<String>>()
+    private val viewResults = java.util.Collections.synchronizedMap(linkedMapOf<String, String>())
+    private val dataResults = java.util.Collections.synchronizedMap(linkedMapOf<String, String>())
+
+    fun resetSectionDiagnostics() {
+        viewResults.clear()
+        dataResults.clear()
+    }
+
+    fun getDiscoveredViewIds(): List<String> = discoveredViewIds
+
+    fun getDiscoveredLuaTags(viewTag: String): List<String> =
+        discoveredLuaTagsByView[viewTag].orEmpty()
+
+    /**
+     * Names-only LTR diagnostics report suitable for copying to clipboard.
+     * Strictly excludes passwords, tokens, cookie values, MACs, SSIDs, IPs,
+     * and XML/JSON field values.
+     */
+    fun formatDiagnosticsReport(): String = buildString {
+        appendLine("LinePulse Diagnostics (names only)")
+        appendLine("pageType: $lastPageType")
+        if (lastPageTitle.isNotEmpty()) {
+            appendLine("title: $lastPageTitle")
+        }
+        appendLine("gateAction: $lastGateAction")
+        appendLine("loginShape: $lastLoginShape")
+        val cookieNames = cookies.keys.sorted().joinToString("+").ifEmpty { "none" }
+        appendLine("cookieNames: $cookieNames")
+        appendLine("elementIds: ${lastElementIds.joinToString(",").ifEmpty { "none" }}")
+        appendLine("discoveredViewIds: ${discoveredViewIds.joinToString(",").ifEmpty { "none" }}")
+        appendLine("views:")
+        synchronized(viewResults) {
+            if (viewResults.isEmpty()) {
+                appendLine("  (none)")
+            } else {
+                for ((view, status) in viewResults) {
+                    appendLine("  $view: $status")
+                }
+            }
+        }
+        appendLine("data:")
+        synchronized(dataResults) {
+            if (dataResults.isEmpty()) {
+                appendLine("  (none)")
+            } else {
+                for ((tag, status) in dataResults) {
+                    appendLine("  $tag: $status")
+                }
+            }
+        }
+    }.trimEnd()
 
     /** Length and known keywords of a page; never its content. */
     private fun describePage(text: String): String {
         val flags = PAGE_KEYWORDS.filter { text.contains(it, ignoreCase = true) }
         return "${text.length}(${flags.joinToString("+")})"
+    }
+
+    private fun recordDataDiag(dataTag: String, status: String, body: String = "") {
+        val objs = if (body.isNotBlank()) ZteH188aParser.extractXmlObjectNames(body) else emptyList()
+        val entry = if (objs.isNotEmpty()) "$status [${objs.joinToString(",")}]" else status
+        dataResults[dataTag] = entry
     }
 
     private fun loginLocked() {
@@ -278,17 +350,225 @@ class ZteRouterSession(
         }
         gatewayLockoutDeadlinesMs.remove(gatewayKey)
         authFailure = null
-        lastHomeShape = describePage(httpGet("/"))
-        // The web UI opens its home view before any other menu.
-        runCatching { fetchViewPage("homePage") }
         lastSessToken = newToken
+        lastGateAction = "none"
+        var homeHtml = httpGet("/")
+        harvestPublicKeyFrom(homeHtml)
+        homeHtml = resolvePostLoginGate(homeHtml, fallbackSessToken = newToken)
+        lastHomeShape = describePage(homeHtml)
+        // The web UI opens its home view before any other menu.
+        runCatching { fetchViewPageInternal("homePage") }
         loggedIn = true
         loginGeneration++
     }
 
-    private fun harvestPublicKey() {
+    /**
+     * Classifies post-login GET / and applies only proven, safe gate-skipping
+     * requests (never sends a new password, never preempts another user).
+     */
+    private fun resolvePostLoginGate(initialHtml: String, fallbackSessToken: String): String {
+        var currentHtml = initialHtml
+        var classification = ZteH188aParser.classifyPostLoginPage(currentHtml)
+        val transitions = mutableListOf(classification.pageType.name)
+        val gateActions = mutableListOf<String>()
+
+        fun captureMeta(cls: ZteH188aParser.GatePageClassification) {
+            if (cls.title.isNotEmpty()) lastPageTitle = cls.title
+            if (cls.elementIds.isNotEmpty()) lastElementIds = cls.elementIds
+            if (cls.discoveredViewIds.isNotEmpty()) discoveredViewIds = cls.discoveredViewIds
+        }
+        captureMeta(classification)
+
+        var steps = 0
+        while (steps < MAX_GATE_SKIP_STEPS) {
+            when (classification.pageType) {
+                ZteH188aParser.PageType.MAIN -> break
+                ZteH188aParser.PageType.UNKNOWN -> break
+                ZteH188aParser.PageType.LOGIN -> {
+                    gateActions += "blocked:login_after_auth"
+                    lastGateAction = gateActions.joinToString(", ")
+                    lastPageType = transitions.joinToString(" -> ")
+                    val ex = RouterAuthException(
+                        message = "أعاد الراوتر صفحة تسجيل الدخول بعد المصادقة. تأكد من عدم وجود جلسة أخرى مفتوحة ثم أعد المحاولة.",
+                        shouldLatch = true,
+                    )
+                    authFailure = ex
+                    throw ex
+                }
+                ZteH188aParser.PageType.ANOTHER_USER -> {
+                    gateActions += "blocked:another_user"
+                    lastGateAction = gateActions.joinToString(", ")
+                    lastPageType = transitions.joinToString(" -> ")
+                    val ex = RouterAuthException(
+                        message = "يوجد مستخدم آخر مسجّل الدخول حاليًا على الراوتر. أغلق الجلسة الأخرى من المتصفح ثم أعد المحاولة.",
+                        shouldLatch = true,
+                    )
+                    authFailure = ex
+                    throw ex
+                }
+                ZteH188aParser.PageType.CHANGE_PASSWORD -> {
+                    if (!classification.hasChangePwdCancel) {
+                        gateActions += "blocked:changepwd_no_cancel"
+                        lastGateAction = gateActions.joinToString(", ")
+                        lastPageType = transitions.joinToString(" -> ")
+                        val ex = RouterAuthException(
+                            message = "يطلب الراوتر تغيير كلمة السر الأولية ولا يوفر خيار إلغاء. افتح صفحة الراوتر في المتصفح لتغيير كلمة السر ثم أعد المحاولة.",
+                            shouldLatch = true,
+                        )
+                        authFailure = ex
+                        throw ex
+                    }
+                    // Exact sequence from HAR entries 18 -> 19 and the page's own JS:
+                    // 1) If Btn_custom_skip exists and JS binds skipWizard_data, POST IF_ACTION=skip.
+                    if (classification.hasSkipWizardAction) {
+                        val skipOk = sendSkipWizardPost(classification.skipWizardActionParam ?: "skip")
+                        gateActions += if (skipOk) "skipWizard_data:ok" else "skipWizard_data:err"
+                    }
+                    // 2) Click Btn_cancel -> POST login_changepwd with action=changepwd_cancel
+                    //    and EMPTY Password/NewPassword (never sends a new password).
+                    val cancelOk = sendChangePwdCancelPost(
+                        sessionToken = classification.sessionTokenField ?: fallbackSessToken,
+                        pageUsername = classification.usernameField ?: username.trim(),
+                        needsEncode = classification.hasEncodeAttrInJs,
+                    )
+                    gateActions += if (cancelOk) "login_changepwd(cancel):ok" else "login_changepwd(cancel):err"
+                    if (!cancelOk) {
+                        lastGateAction = gateActions.joinToString(", ")
+                        lastPageType = transitions.joinToString(" -> ")
+                        val ex = RouterAuthException(
+                            message = "تعذر تخطي شاشة تغيير كلمة السر الأولية تلقائيًا. افتح صفحة الراوتر في المتصفح وأكمل أو ألغِ الخطوة ثم أعد المحاولة.",
+                            shouldLatch = true,
+                        )
+                        authFailure = ex
+                        throw ex
+                    }
+                    steps++
+                    currentHtml = httpGet("/")
+                    harvestPublicKeyFrom(currentHtml)
+                    classification = ZteH188aParser.classifyPostLoginPage(currentHtml)
+                    transitions += classification.pageType.name
+                    captureMeta(classification)
+                }
+                ZteH188aParser.PageType.WIZARD -> {
+                    if (!classification.hasSkipWizardAction) {
+                        gateActions += "blocked:wizard_no_skip"
+                        lastGateAction = gateActions.joinToString(", ")
+                        lastPageType = transitions.joinToString(" -> ")
+                        val ex = RouterAuthException(
+                            message = "الراوتر متوقف عند معالج الإعداد الأولي ولا يوفر زر تخطٍ معروف. أكمل أو تخطَّ المعالج من المتصفح ثم أعد المحاولة.",
+                            shouldLatch = true,
+                        )
+                        authFailure = ex
+                        throw ex
+                    }
+                    val skipOk = sendSkipWizardPost(classification.skipWizardActionParam ?: "skip")
+                    gateActions += if (skipOk) "skipWizard_data:ok" else "skipWizard_data:err"
+                    if (!skipOk) {
+                        lastGateAction = gateActions.joinToString(", ")
+                        lastPageType = transitions.joinToString(" -> ")
+                        val ex = RouterAuthException(
+                            message = "تعذر تخطي معالج الإعداد الأولي تلقائيًا. افتح صفحة الراوتر في المتصفح وتخطَّ المعالج ثم أعد المحاولة.",
+                            shouldLatch = true,
+                        )
+                        authFailure = ex
+                        throw ex
+                    }
+                    steps++
+                    currentHtml = httpGet("/")
+                    harvestPublicKeyFrom(currentHtml)
+                    classification = ZteH188aParser.classifyPostLoginPage(currentHtml)
+                    transitions += classification.pageType.name
+                    captureMeta(classification)
+                }
+            }
+        }
+
+        lastGateAction = if (gateActions.isEmpty()) "none" else gateActions.joinToString(", ")
+        lastPageType = transitions.joinToString(" -> ")
+
+        if (classification.pageType == ZteH188aParser.PageType.CHANGE_PASSWORD ||
+            classification.pageType == ZteH188aParser.PageType.WIZARD
+        ) {
+            val ex = RouterAuthException(
+                message = "ما زال الراوتر يعرض شاشة البوابة بعد محاولة التخطي. افتح صفحة الراوتر في المتصفح وأكمل الخطوة ثم أعد المحاولة.",
+                shouldLatch = true,
+            )
+            authFailure = ex
+            throw ex
+        }
+        return currentHtml
+    }
+
+    /** Exact HAR Entry 18 request: POST /?_type=hiddenData&_tag=skipWizard_data, body IF_ACTION=skip. */
+    private fun sendSkipWizardPost(actionValue: String): Boolean {
+        val resp = runCatching {
+            httpPost(
+                path = "/?_type=hiddenData&_tag=skipWizard_data",
+                params = linkedMapOf("IF_ACTION" to actionValue),
+                checkHeader = null,
+            )
+        }.getOrNull() ?: return false
+        val flat = ZteH188aParser.parseFlatParams(resp)
+        val errId = flat["IF_ERRORID"]?.trim()
+            ?: Regex("""<IF_ERRORID>\s*([^<]+?)\s*</IF_ERRORID>""", RegexOption.IGNORE_CASE)
+                .find(resp)?.groupValues?.get(1)?.trim()
+        return errId == "0" || ZteH188aParser.extractReadError(resp) == null && resp.contains("SUCC", ignoreCase = true)
+    }
+
+    /**
+     * Exact HAR Entry 19 cancel request: POST /?_type=loginData&_tag=login_changepwd
+     * with action=changepwd_cancel and EMPTY password fields. Never sends a new password.
+     */
+    private fun sendChangePwdCancelPost(
+        sessionToken: String,
+        pageUsername: String,
+        needsEncode: Boolean,
+    ): Boolean {
+        val encodedKey = if (needsEncode) {
+            computeEncodeKeyHeader()
+        } else {
+            ""
+        }
+        val params = linkedMapOf(
+            "action" to "changepwd_cancel",
+            "_sessionTOKEN" to sessionToken,
+            "encode" to encodedKey,
+            "Username" to pageUsername,
+            "Password" to "",
+            "FakePasPassword" to "",
+            "NewPassword" to "",
+            "FakePasNewPassword" to "",
+            "_stopFormAutoSubmit" to "",
+            "_triggerButton" to "",
+        )
+        val resp = runCatching {
+            httpPost(
+                path = "/?_type=loginData&_tag=login_changepwd",
+                params = params,
+                checkHeader = null,
+            )
+        }.getOrNull() ?: return false
+        val parsed = ZteH188aParser.parseLoginJson(resp)
+        val errType = parsed["loginErrType"]?.trim().orEmpty()
+        return parsed.isNotEmpty() && errType.isEmpty() &&
+            (parsed["login_need_refresh"] == "true" || parsed.containsKey("login_need_refresh"))
+    }
+
+    private fun computeEncodeKeyHeader(): String {
+        val key = rsaPublicKey ?: return ""
+        return runCatching {
+            val rng = java.security.SecureRandom()
+            val cryptoKey = buildString { repeat(16) { append(rng.nextInt(10)) } }
+            val cryptoIv = buildString { repeat(16) { append(rng.nextInt(10)) } }
+            val cipher = Cipher.getInstance("RSA/ECB/PKCS1Padding")
+            cipher.init(Cipher.ENCRYPT_MODE, key)
+            val encrypted = cipher.doFinal("$cryptoKey+$cryptoIv".toByteArray(Charsets.UTF_8))
+            Base64.getEncoder().encodeToString(encrypted)
+        }.getOrDefault("")
+    }
+
+    private fun harvestPublicKeyFrom(page: String) {
         if (rsaPublicKey != null) return
-        val page = runCatching { httpGet("/") }.getOrNull() ?: return
         val pem = ZteH188aParser.extractPublicKeyPem(page) ?: return
         rsaPublicKey = runCatching {
             val der = Base64.getDecoder().decode(
@@ -296,6 +576,12 @@ class ZteRouterSession(
             )
             KeyFactory.getInstance("RSA").generatePublic(X509EncodedKeySpec(der))
         }.getOrNull()
+    }
+
+    private fun harvestPublicKey() {
+        if (rsaPublicKey != null) return
+        val page = runCatching { httpGet("/") }.getOrNull() ?: return
+        harvestPublicKeyFrom(page)
     }
 
     private fun parseLoginJsonOrThrow(body: String, errorMessage: String): Map<String, String> {
@@ -315,15 +601,14 @@ class ZteRouterSession(
 
     /**
      * View-then-data read. Opens the menuView page first (as the browser
-     * does); if the data response looks like an expired session, logs in
-     * once, reopens the view, and retries the GET exactly once.
+     * does). If menuView returns 404, throws [ViewUnsupportedException]
+     * without relogin. If menuData returns SessionTimeout, checks GET /
+     * first and only relogins when the login form (Frm_Username) is returned.
      */
     suspend fun fetchSection(viewTag: String, dataTag: String): String = withContext(Dispatchers.IO) {
         ensureLoggedIn()
         val generationAtStart = loginGeneration
-        // The menuView page only primes router-side context. Session state is
-        // judged from the data response, which is what actually matters.
-        val viewPage = fetchViewPage(viewTag)
+        val viewPage = fetchViewPageChecked(viewTag)
         val body = httpGet(menuDataPath(dataTag))
         validateReadBody(
             body = body,
@@ -333,6 +618,32 @@ class ZteRouterSession(
             dataTag = dataTag,
         )
     }
+
+    /**
+     * Opens a menuView page once, records diagnostics, caches discovered `.lua`
+     * tags, and throws [ViewUnsupportedException] if the router returns 404.
+     */
+    suspend fun openView(viewTag: String): String = withContext(Dispatchers.IO) {
+        ensureLoggedIn()
+        fetchViewPageChecked(viewTag)
+    }
+
+    /**
+     * Fetches a menuData tag after its parent view has already been opened.
+     */
+    suspend fun fetchDataFromOpenedView(viewTag: String, viewPage: String, dataTag: String): String =
+        withContext(Dispatchers.IO) {
+            ensureLoggedIn()
+            val generationAtStart = loginGeneration
+            val body = httpGet(menuDataPath(dataTag))
+            validateReadBody(
+                body = body,
+                viewPage = viewPage,
+                generationAtStart = generationAtStart,
+                viewTag = viewTag,
+                dataTag = dataTag,
+            )
+        }
 
     /**
      * Short support code for a read the router rejected twice. Contains only
@@ -363,26 +674,83 @@ class ZteRouterSession(
         dataTag: String,
     ): String {
         if (body.isBlank()) {
+            recordDataDiag(dataTag, "empty")
             throw IOException("أعاد الراوتر استجابة فارغة غير متوقعة.")
         }
         return when (val readError = ZteH188aParser.extractReadError(body)) {
-            null, is ZteH188aParser.ActionResult.Success -> body
-            is ZteH188aParser.ActionResult.Error -> throw IOException(readError.message)
+            null, is ZteH188aParser.ActionResult.Success -> {
+                recordDataDiag(dataTag, "ok", body)
+                body
+            }
+            is ZteH188aParser.ActionResult.Error -> {
+                val errWord = Regex("""<IF_ERRORSTR>\s*([A-Za-z0-9_]{1,40})\s*</IF_ERRORSTR>""", RegexOption.IGNORE_CASE)
+                    .find(body)?.groupValues?.get(1) ?: "error"
+                recordDataDiag(dataTag, "error:$errWord", body)
+                throw IOException(readError.message)
+            }
             is ZteH188aParser.ActionResult.SessionExpired -> {
+                // Verify GET / before assuming the session actually expired!
+                val probeHtml = runCatching { httpGet("/") }.getOrDefault("")
+                val probe = ZteH188aParser.classifyPostLoginPage(probeHtml)
+                if (probe.pageType != ZteH188aParser.PageType.LOGIN) {
+                    if (probe.pageType == ZteH188aParser.PageType.CHANGE_PASSWORD ||
+                        probe.pageType == ZteH188aParser.PageType.WIZARD
+                    ) {
+                        lastHomeShape = describePage(resolvePostLoginGate(probeHtml, lastSessToken.orEmpty()))
+                        val retryView = fetchViewPageChecked(viewTag)
+                        val retryBody = httpGet(menuDataPath(dataTag))
+                        if (retryBody.isNotBlank() && ZteH188aParser.extractReadError(retryBody) == null) {
+                            recordDataDiag(dataTag, "ok", retryBody)
+                            return retryBody
+                        }
+                        recordDataDiag(dataTag, "SessionTimeout(after_gate)", retryBody)
+                        throw ViewUnsupportedException(
+                            viewTag,
+                            "رفض الراوتر قراءة هذا القسم ($dataTag). " + diagnose(dataTag, retryView, retryBody),
+                        )
+                    }
+                    if (probe.pageType == ZteH188aParser.PageType.ANOTHER_USER) {
+                        recordDataDiag(dataTag, "another_user", body)
+                        val ex = RouterAuthException(
+                            message = "يوجد مستخدم آخر مسجّل الدخول حاليًا على الراوتر. أغلق الجلسة الأخرى من المتصفح ثم أعد المحاولة.",
+                            shouldLatch = true,
+                        )
+                        authFailure = ex
+                        throw ex
+                    }
+                    // Session is still alive on GET / -> do NOT relogin or burn the budget!
+                    recordDataDiag(dataTag, "SessionTimeout(session_alive)", body)
+                    throw ViewUnsupportedException(
+                        viewTag,
+                        "رفض الراوتر قراءة هذا القسم ($dataTag) رغم أن الجلسة نشطة. " +
+                            diagnose(dataTag, viewPage, body),
+                    )
+                }
+
+                // GET / actually returned the login form (Frm_Username): real expiry.
                 reloginOnceIfGenerationUnchanged(generationAtStart)
-                val retryViewPage = fetchViewPage(viewTag)
+                val retryViewPage = fetchViewPageChecked(viewTag)
                 val retryBody = httpGet(menuDataPath(dataTag))
                 if (retryBody.isBlank()) {
+                    recordDataDiag(dataTag, "empty(after_relogin)")
                     throw IOException("أعاد الراوتر استجابة فارغة غير متوقعة.")
                 }
                 when (val retryError = ZteH188aParser.extractReadError(retryBody)) {
-                    null, is ZteH188aParser.ActionResult.Success -> retryBody
-                    is ZteH188aParser.ActionResult.Error -> throw IOException(retryError.message)
-                    is ZteH188aParser.ActionResult.SessionExpired ->
+                    null, is ZteH188aParser.ActionResult.Success -> {
+                        recordDataDiag(dataTag, "ok(after_relogin)", retryBody)
+                        retryBody
+                    }
+                    is ZteH188aParser.ActionResult.Error -> {
+                        recordDataDiag(dataTag, "error(after_relogin)", retryBody)
+                        throw IOException(retryError.message)
+                    }
+                    is ZteH188aParser.ActionResult.SessionExpired -> {
+                        recordDataDiag(dataTag, "SessionTimeout(after_relogin)", retryBody)
                         throw IOException(
                             "انتهت جلسة الراوتر وتعذر استعادتها. " +
                                 diagnose(dataTag, retryViewPage, retryBody),
                         )
+                    }
                 }
             }
         }
@@ -461,10 +829,48 @@ class ZteRouterSession(
     }
 
     private fun fetchViewPage(viewTag: String): String =
-        httpGet("/?_type=menuView&_tag=$viewTag&Menu3Location=0&_=${System.currentTimeMillis()}")
+        httpGet("/?_type=menuView&_tag=$viewTag&Menu3Location=0&_=${System.currentTimeMillis()}", allowNotFound = true)
+
+    private fun fetchViewPageInternal(viewTag: String): String {
+        val (code, body) = httpGetWithStatus(
+            "/?_type=menuView&_tag=$viewTag&Menu3Location=0&_=${System.currentTimeMillis()}",
+            allowNotFound = true,
+        )
+        val is404 = code == 404 || ZteH188aParser.isViewNotFoundPage(body)
+        viewResults[viewTag] = when {
+            is404 -> "404"
+            body.isBlank() -> "empty"
+            code >= 400 -> "http:$code"
+            else -> "ok"
+        }
+        if (!is404 && code in 200..299 && body.isNotBlank()) {
+            discoveredLuaTagsByView[viewTag] = ZteH188aParser.extractLuaDataTags(body)
+        }
+        return body
+    }
+
+    private fun fetchViewPageChecked(viewTag: String): String {
+        val (code, body) = httpGetWithStatus(
+            "/?_type=menuView&_tag=$viewTag&Menu3Location=0&_=${System.currentTimeMillis()}",
+            allowNotFound = true,
+        )
+        if (code == 404 || ZteH188aParser.isViewNotFoundPage(body)) {
+            viewResults[viewTag] = "404"
+            throw ViewUnsupportedException(viewTag)
+        }
+        viewResults[viewTag] = when {
+            body.isBlank() -> "empty"
+            body.contains("Frm_Username") -> "login"
+            else -> "ok"
+        }
+        if (body.isNotBlank()) {
+            discoveredLuaTagsByView[viewTag] = ZteH188aParser.extractLuaDataTags(body)
+        }
+        return body
+    }
 
     private fun fetchViewToken(viewTag: String): String? =
-        ZteH188aParser.extractSessionTmpToken(fetchViewPage(viewTag))
+        ZteH188aParser.extractSessionTmpToken(fetchViewPageChecked(viewTag))
 
     private suspend fun reloginOnceIfGenerationUnchanged(generationAtStart: Long) {
         authMutex.withLock {
@@ -504,7 +910,14 @@ class ZteRouterSession(
 
     // --------------------------------------------------------------- HTTP core
 
-    private fun httpGet(path: String, redirectDepth: Int = 0): String {
+    private fun httpGet(path: String, redirectDepth: Int = 0, allowNotFound: Boolean = false): String =
+        httpGetWithStatus(path, redirectDepth, allowNotFound).second
+
+    private fun httpGetWithStatus(
+        path: String,
+        redirectDepth: Int = 0,
+        allowNotFound: Boolean = false,
+    ): Pair<Int, String> {
         val conn = openConnection(path, method = "GET")
         if (path.contains("_type=")) {
             conn.setRequestProperty("Accept", "application/xml, text/html, */*")
@@ -513,7 +926,7 @@ class ZteRouterSession(
             // A real page load: the web UI does not send X-Requested-With here.
             conn.setRequestProperty("Accept", "text/html,application/xhtml+xml,*/*;q=0.8")
         }
-        return execute(conn, isPost = false, redirectDepth = redirectDepth)
+        return executeWithStatus(conn, isPost = false, redirectDepth = redirectDepth, allowNotFound = allowNotFound)
     }
 
     private fun httpPost(
@@ -611,7 +1024,19 @@ class ZteRouterSession(
         return false
     }
 
-    private fun execute(conn: HttpURLConnection, isPost: Boolean, redirectDepth: Int): String {
+    private fun execute(
+        conn: HttpURLConnection,
+        isPost: Boolean,
+        redirectDepth: Int,
+        allowNotFound: Boolean = false,
+    ): String = executeWithStatus(conn, isPost, redirectDepth, allowNotFound).second
+
+    private fun executeWithStatus(
+        conn: HttpURLConnection,
+        isPost: Boolean,
+        redirectDepth: Int,
+        allowNotFound: Boolean = false,
+    ): Pair<Int, String> {
         try {
             val code = conn.responseCode
             absorbCookies(conn)
@@ -637,18 +1062,21 @@ class ZteRouterSession(
                     if (!resolved.rawQuery.isNullOrEmpty()) append('?').append(resolved.rawQuery)
                 }
                 conn.disconnect()
-                return httpGet(nextPath, redirectDepth = redirectDepth + 1)
+                return httpGetWithStatus(nextPath, redirectDepth = redirectDepth + 1, allowNotFound = allowNotFound)
             }
 
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             val body = stream?.use { readBoundedUtf8(it, MAX_RESPONSE_BYTES) }.orEmpty()
+            if (code == 404 && allowNotFound) {
+                return code to body
+            }
             if (code == 401 || code == 403) {
                 throw IOException("رفض الراوتر الوصول أو انتهت صلاحية الجلسة (HTTP $code). أعد تسجيل الدخول.")
             }
             if (code >= 400) {
                 throw IOException("استجابة خطأ من الراوتر (HTTP $code)")
             }
-            return body
+            return code to body
         } finally {
             conn.disconnect()
         }
@@ -758,6 +1186,7 @@ class ZteRouterSession(
         private const val READ_TIMEOUT_MS = 10_000
         private const val MAX_RESPONSE_BYTES = 2 * 1024 * 1024
         private const val MAX_REDIRECTS = 2
+        private const val MAX_GATE_SKIP_STEPS = 2
 
         /**
          * In-memory per-gateway lockout deadlines shared across all session
