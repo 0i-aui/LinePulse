@@ -14,8 +14,8 @@ android {
         applicationId = "com.ahmedsameh.routerh188a"
         minSdk = 26
         targetSdk = 35
-        versionCode = 11
-        versionName = "0.8.0-beta2"
+        versionCode = 12
+        versionName = "0.9.0"
     }
 
     // Release signing comes ONLY from CI secrets (env vars below).
