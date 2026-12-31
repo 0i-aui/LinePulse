@@ -25,6 +25,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.BrightnessAuto
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Fingerprint
@@ -105,6 +106,7 @@ fun SettingsTab(
     onRebootClick: () -> Unit,
     onClearCertificatePin: () -> Unit = {},
     routerFirmware: String? = null,
+    onCopyDiagnostics: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val ext = LocalRouterColors.current
@@ -569,6 +571,18 @@ fun SettingsTab(
                         else -> "غير مدعوم"
                     },
                 )
+                Spacer(Modifier.height(10.dp))
+                OutlinedButton(
+                    onClick = onCopyDiagnostics,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("settings_copy_diagnostics_button"),
+                ) {
+                    Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("نسخ التشخيص")
+                }
             }
         }
     }

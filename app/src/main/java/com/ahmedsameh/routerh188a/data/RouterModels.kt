@@ -154,6 +154,7 @@ enum class SectionState {
     LOADED,
     UNKNOWN,
     FAILED,
+    UNSUPPORTED,
 }
 
 data class RouterSnapshot(

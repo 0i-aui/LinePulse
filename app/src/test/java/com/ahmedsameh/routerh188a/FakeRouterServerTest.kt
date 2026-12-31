@@ -82,9 +82,24 @@ class FakeRouterServerTest {
     @Volatile private var sawDslRequestAfterClear = false
     @Volatile private var customMenuDataResponses: Map<String, String> = emptyMap()
     @Volatile private var menuDataDelaysMs: Map<String, Long> = emptyMap()
+    private enum class GateMode {
+        NONE,
+        CHANGE_PWD_WITH_SKIP_AND_CANCEL,
+        CHANGE_PWD_NO_CANCEL,
+        WIZARD_WITH_SKIP,
+        ANOTHER_USER,
+    }
+
     @Volatile private var requireWebUiLoginSequence = false
     @Volatile private var sawLoginPost = false
     @Volatile private var sawRootGetAfterLoginPost = false
+    @Volatile private var rootReturnsLoginFormOnTimeout = false
+    @Volatile private var sessionCurrentlyExpired = false
+    @Volatile private var postLoginGateMode = GateMode.NONE
+    @Volatile private var gateCleared = false
+    @Volatile private var notFoundViewTags: Set<String> = emptySet()
+    @Volatile private var discoveredMenuTreeIds: List<String> = emptyList()
+    @Volatile private var customMenuViewHtml: Map<String, String> = emptyMap()
     private var expiredOnce = false
     private var expiredViewOnce = false
 
@@ -94,6 +109,8 @@ class FakeRouterServerTest {
     private val viewsOpened = mutableSetOf<String>()
     private val requestSequence = java.util.Collections.synchronizedList(mutableListOf<String>())
     private val dnsPosts = mutableListOf<Map<String, String>>()
+    private val skipWizardPosts = java.util.Collections.synchronizedList(mutableListOf<FakeRequest>())
+    private val changePwdPosts = java.util.Collections.synchronizedList(mutableListOf<FakeRequest>())
 
     private val correctPassword = "synthetic-router-pass"
     private val preLoginToken = "111111"
@@ -206,6 +223,7 @@ class FakeRouterServerTest {
             val reason = when (response.statusCode) {
                 401 -> "Unauthorized"
                 403 -> "Forbidden"
+                404 -> "Not Found"
                 else -> "OK"
             }
             append("HTTP/1.1 ${response.statusCode} $reason\r\n")
@@ -284,9 +302,29 @@ class FakeRouterServerTest {
                     ) {
                         sawRootGetAfterLoginPost = true
                     }
+                    if (sessionCurrentlyExpired) {
+                        return respond(
+                            "<html><title>ZXHN H188A</title>" +
+                                "<script>var pub = \"${pemWithLiteralNewlines()}\";</script>" +
+                                "<form id=\"fLogin\"><input id=\"Frm_Username\" name=\"Username\">" +
+                                "<input id=\"Frm_Password\" name=\"Password\" type=\"password\"></form></html>",
+                            "text/html; charset=utf-8",
+                        )
+                    }
+                    if (sawLoginPost && !gateCleared && postLoginGateMode != GateMode.NONE) {
+                        return respond(gatePageHtml(postLoginGateMode), "text/html; charset=utf-8")
+                    }
+                    val menuJson = if (sawLoginPost && discoveredMenuTreeIds.isNotEmpty()) {
+                        val items = discoveredMenuTreeIds.joinToString(",") { """{"id":"$it"}""" }
+                        "var menuTreeJSON = [$items];"
+                    } else {
+                        ""
+                    }
+                    val mainChrome = if (sawLoginPost) """<div id="homeWrapper"></div>""" else ""
                     respond(
-                        "<html><script>var pub = \"${pemWithLiteralNewlines()}\";</script>" +
-                            "<input type=\"hidden\" name=\"_sessionTOKEN\" value=\"\"></html>",
+                        "<html><title>ZXHN H188A</title>" +
+                            "<script>var pub = \"${pemWithLiteralNewlines()}\";$menuJson</script>" +
+                            "$mainChrome<input type=\"hidden\" name=\"_sessionTOKEN\" value=\"\"></html>",
                         "text/html; charset=utf-8",
                     )
                 }
@@ -308,10 +346,11 @@ class FakeRouterServerTest {
                             "application/json",
                         )
                     } else if (ok) {
+                        sessionCurrentlyExpired = false
                         // Deliberately lowercase header name: cookie handling
                         // must be case-insensitive (PR #1 port).
                         respond(
-                            """{"login_need_refresh":false,"sess_token":"$sessionToken","loginErrType":""}""",
+                            """{"login_need_refresh":true,"sess_token":"$sessionToken","loginErrType":""}""",
                             "application/json",
                             mapOf("set-cookie" to "sess=abc123; Path=/"),
                         )
@@ -320,6 +359,37 @@ class FakeRouterServerTest {
                             """{"sess_token":"","loginErrType":"auth","login_need_refresh":false}""",
                             "application/json",
                         )
+                    }
+                }
+                type == "hiddenData" && tag == "skipWizard_data" && method == "POST" -> {
+                    skipWizardPosts.add(req)
+                    val form = parseForm(req.body)
+                    if (form["IF_ACTION"] == "skip") {
+                        if (postLoginGateMode == GateMode.WIZARD_WITH_SKIP) {
+                            gateCleared = true
+                        }
+                        respond(
+                            "<ajax_response_xml_root><IF_ERRORSTR>SUCC</IF_ERRORSTR>" +
+                                "<IF_ERRORID>0</IF_ERRORID></ajax_response_xml_root>",
+                        )
+                    } else {
+                        respond(
+                            "<ajax_response_xml_root><IF_ERRORSTR>InvalidParam</IF_ERRORSTR>" +
+                                "<IF_ERRORID>-1</IF_ERRORID></ajax_response_xml_root>",
+                        )
+                    }
+                }
+                type == "loginData" && tag == "login_changepwd" && method == "POST" -> {
+                    changePwdPosts.add(req)
+                    val form = parseForm(req.body)
+                    if (form["action"] == "changepwd_cancel" &&
+                        form["Password"].isNullOrEmpty() &&
+                        form["NewPassword"].isNullOrEmpty()
+                    ) {
+                        gateCleared = true
+                        respond("""{"login_need_refresh":true,"loginErrType":""}""", "application/json")
+                    } else {
+                        respond("""{"login_need_refresh":false,"loginErrType":"auth"}""", "application/json")
                     }
                 }
                 type == "loginData" && tag == "logout_entry" -> {
@@ -335,6 +405,16 @@ class FakeRouterServerTest {
                     respond(body)
                 }
                 type == "menuView" -> {
+                    if (tag in notFoundViewTags) {
+                        requestSequence.add("menuView:$tag:404")
+                        return FakeResponse(
+                            body = "<html><title>404 Not Found</title><body>" +
+                                "<div id=\"blackMask\"></div><div id=\"tipLayer\">404 Not Found</div>" +
+                                "</body></html>",
+                            contentType = "text/html; charset=utf-8",
+                            statusCode = 404,
+                        )
+                    }
                     if (viewPagesMentionPasswordField) {
                         viewsOpened.add(tag)
                         requestSequence.add("menuView:$tag")
@@ -353,6 +433,9 @@ class FakeRouterServerTest {
                     }
                     viewsOpened.add(tag)
                     requestSequence.add("menuView:$tag")
+                    customMenuViewHtml[tag]?.let { custom ->
+                        return respond(custom, "text/html; charset=utf-8")
+                    }
                     val escaped = viewToken.map { "\\x%02x".format(it.code) }.joinToString("")
                     respond(
                         "<html><script>var _sessionTmpToken = \"$escaped\";</script></html>",
@@ -387,6 +470,7 @@ class FakeRouterServerTest {
         }
         if (tag == expireFirstDataTag && !expiredOnce) {
             expiredOnce = true
+            sessionCurrentlyExpired = true
             viewsOpened.remove(tag)
             return respond(
                 "<html><input name=\"Frm_Password\" type=\"password\"></html>",
@@ -397,6 +481,9 @@ class FakeRouterServerTest {
             Thread.sleep(delayMs)
         }
         customMenuDataResponses[tag]?.let { customBody ->
+            if (rootReturnsLoginFormOnTimeout && customBody.contains("SessionTimeout", ignoreCase = true)) {
+                sessionCurrentlyExpired = true
+            }
             return respond(customBody)
         }
         if (returnBlankDsl && tag == "dsl_interface_status_lua.lua") {
@@ -785,6 +872,7 @@ class FakeRouterServerTest {
 
     @Test
     fun c05_readWithParaNameSessionTimeout_triggersReloginInsteadOfEmptyDevices() = runBlocking {
+        rootReturnsLoginFormOnTimeout = true
         val timeoutBody = "<ajax_response_xml_root><Instance>" +
             "<ParaName>IF_ERRORID</ParaName><ParaValue>-1</ParaValue>" +
             "<ParaName>IF_ERRORSTR</ParaName><ParaValue>SessionTimeout</ParaValue>" +
@@ -831,6 +919,7 @@ class FakeRouterServerTest {
 
     @Test
     fun c03_multipleExpiredSectionsInOneSnapshot_reloginAtMostOnce() = runBlocking {
+        rootReturnsLoginFormOnTimeout = true
         val timeoutBody = "<ajax_response_xml_root>" +
             "<IF_ERRORID>-1</IF_ERRORID><IF_ERRORSTR>SessionTimeout</IF_ERRORSTR>" +
             "</ajax_response_xml_root>"
@@ -846,6 +935,7 @@ class FakeRouterServerTest {
 
     @Test
     fun c03_twoSessionTimeoutSections_keepsOtherSectionsAndSendsExactlyTwoLogins() = runBlocking {
+        rootReturnsLoginFormOnTimeout = true
         val timeoutBody = "<ajax_response_xml_root>" +
             "<IF_ERRORID>-1</IF_ERRORID><IF_ERRORSTR>SessionTimeout</IF_ERRORSTR>" +
             "</ajax_response_xml_root>"
@@ -871,6 +961,7 @@ class FakeRouterServerTest {
 
     @Test
     fun snapshot_allCoreSectionsFail_appendsFailedKeysInBrackets() = runBlocking {
+        rootReturnsLoginFormOnTimeout = true
         val timeoutBody = "<ajax_response_xml_root>" +
             "<IF_ERRORID>-1</IF_ERRORID><IF_ERRORSTR>SessionTimeout</IF_ERRORSTR>" +
             "</ajax_response_xml_root>"
@@ -897,6 +988,7 @@ class FakeRouterServerTest {
 
     @Test
     fun rejectedReads_reportDiagnosticWithoutSecrets() = runBlocking {
+        rootReturnsLoginFormOnTimeout = true
         val timeoutBody = "<ajax_response_xml_root>" +
             "<IF_ERRORSTR>SessionTimeout</IF_ERRORSTR></ajax_response_xml_root>"
         customMenuDataResponses = listOf(
@@ -1104,6 +1196,186 @@ class FakeRouterServerTest {
             async(Dispatchers.Default) { session.ensureLoggedIn() }
         }.awaitAll()
         assertEquals("authMutex single-flight must send exactly 1 login POST", 1, loginPosts.get())
+    }
+
+    @Test
+    fun view404_marksSectionUnsupported_singleLogin_andLoadsOtherSections() = runBlocking {
+        notFoundViewTags = setOf("lanMgrIpv4")
+        customMenuDataResponses = mapOf(
+            "dhcp4s_dhcpbasiccfg_lua.lua" to "<ajax_response_xml_root><IF_ERRORSTR>SessionTimeout</IF_ERRORSTR></ajax_response_xml_root>",
+        )
+        val snap = client().snapshot()
+        assertEquals(1, loginPosts.get())
+        assertEquals(com.ahmedsameh.routerh188a.data.SectionState.UNSUPPORTED, snap.sectionState("dns"))
+        assertEquals(com.ahmedsameh.routerh188a.data.SectionState.LOADED, snap.sectionState("dsl"))
+        assertEquals(com.ahmedsameh.routerh188a.data.SectionState.LOADED, snap.sectionState("wifi_status"))
+        assertEquals(com.ahmedsameh.routerh188a.data.SectionState.LOADED, snap.sectionState("devices"))
+        assertFalse(
+            "Must not call menuData after its menuView returned 404",
+            requestSequence.contains("menuData:dhcp4s_dhcpbasiccfg_lua.lua"),
+        )
+    }
+
+    @Test
+    fun sessionTimeoutWhileSessionAlive_doesNotRelogin_marksSectionUnsupported() = runBlocking {
+        rootReturnsLoginFormOnTimeout = false
+        val timeoutBody = "<ajax_response_xml_root><IF_ERRORSTR>SessionTimeout</IF_ERRORSTR></ajax_response_xml_root>"
+        customMenuDataResponses = mapOf(
+            "dhcp4s_dhcpbasiccfg_lua.lua" to timeoutBody,
+            "Localnet_LanMgrIpv4_DHCPBasicCfg_lua.lua" to timeoutBody,
+        )
+        val snap = client().snapshot()
+        assertEquals(1, loginPosts.get())
+        assertEquals(com.ahmedsameh.routerh188a.data.SectionState.UNSUPPORTED, snap.sectionState("dns"))
+        assertEquals(com.ahmedsameh.routerh188a.data.SectionState.LOADED, snap.sectionState("dsl"))
+        assertEquals(com.ahmedsameh.routerh188a.data.SectionState.LOADED, snap.sectionState("wifi_status"))
+    }
+
+    @Test
+    fun postLoginChangePwdGate_withSkipAndCancel_skipsSafelyWithEmptyPasswords() = runBlocking {
+        postLoginGateMode = GateMode.CHANGE_PWD_WITH_SKIP_AND_CANCEL
+        discoveredMenuTreeIds = listOf("homePage", "dslWanStatus", "wan_dsluser_config", "wlanBasic", "localNetStatus", "lanMgrIpv4")
+        val snap = client().snapshot()
+        assertEquals(1, loginPosts.get())
+        assertEquals(1, skipWizardPosts.size)
+        assertEquals("IF_ACTION=skip", skipWizardPosts[0].body)
+        assertEquals(null, skipWizardPosts[0].headers["check"])
+        assertEquals(1, changePwdPosts.size)
+        assertEquals(null, changePwdPosts[0].headers["check"])
+        val cancelForm = parseForm(changePwdPosts[0].body)
+        assertEquals("changepwd_cancel", cancelForm["action"])
+        assertEquals("", cancelForm["Password"])
+        assertEquals("", cancelForm["NewPassword"])
+        assertEquals("", cancelForm["FakePasPassword"])
+        assertEquals("", cancelForm["FakePasNewPassword"])
+        assertEquals(sessionToken, cancelForm["_sessionTOKEN"])
+        assertFalse("encode RSA header should be populated when JS sets encode=1", cancelForm["encode"].isNullOrBlank())
+        assertEquals("FakeHome", snap.wifi.ssid)
+        assertEquals("1.1.1.1", snap.primaryDns)
+    }
+
+    @Test
+    fun postLoginWizardGate_withSkip_sendsExactIfActionSkip() = runBlocking {
+        postLoginGateMode = GateMode.WIZARD_WITH_SKIP
+        val snap = client().snapshot()
+        assertEquals(1, loginPosts.get())
+        assertEquals(1, skipWizardPosts.size)
+        assertEquals("IF_ACTION=skip", skipWizardPosts[0].body)
+        assertEquals(0, changePwdPosts.size)
+        assertEquals("FakeHome", snap.wifi.ssid)
+    }
+
+    @Test
+    fun postLoginChangePwdGate_withoutCancel_failsWithBrowserMessage_noPasswordSent() = runBlocking {
+        postLoginGateMode = GateMode.CHANGE_PWD_NO_CANCEL
+        val res = runCatching { client().snapshot() }
+        assertTrue(res.isFailure)
+        val msg = res.exceptionOrNull()!!.message.orEmpty()
+        assertTrue("Expected Arabic browser guidance, got: $msg", msg.contains("المتصفح"))
+        assertEquals(1, loginPosts.get())
+        assertEquals(0, changePwdPosts.size)
+    }
+
+    @Test
+    fun postLoginAnotherUserGate_failsWithCloseOtherSessionMessage() = runBlocking {
+        postLoginGateMode = GateMode.ANOTHER_USER
+        val res = runCatching { client().snapshot() }
+        assertTrue(res.isFailure)
+        val msg = res.exceptionOrNull()!!.message.orEmpty()
+        assertTrue("Expected another-user message, got: $msg", msg.contains("مستخدم آخر"))
+        assertEquals(1, loginPosts.get())
+    }
+
+    @Test
+    fun fallbackDiscovery_whenPrimaryView404_usesDiscoveredFallbackView() = runBlocking {
+        notFoundViewTags = setOf("wlanBasic")
+        discoveredMenuTreeIds = listOf("homePage", "dslWanStatus", "wan_dsluser_config", "wlanConfig", "localNetStatus", "lanMgrIpv4")
+        val snap = client().snapshot()
+        assertEquals(1, loginPosts.get())
+        assertEquals(com.ahmedsameh.routerh188a.data.SectionState.LOADED, snap.sectionState("wifi_status"))
+        assertEquals("FakeHome", snap.wifi.ssid)
+    }
+
+    @Test
+    fun diagnosticsReport_containsStructureNamesOnly_neverSecretsOrValues() = runBlocking {
+        postLoginGateMode = GateMode.CHANGE_PWD_WITH_SKIP_AND_CANCEL
+        notFoundViewTags = setOf("lanMgrIpv4")
+        discoveredMenuTreeIds = listOf("homePage", "dslWanStatus", "wan_dsluser_config", "wlanBasic", "localNetStatus")
+        customMenuDataResponses = mapOf(
+            "dhcp4s_dhcphostinfo_m.lua" to "<ajax_response_xml_root><OBJ_ACCESSDEV_ID>" +
+                "<Instance><ParaName>HostName</ParaName><ParaValue>SecretLaptop</ParaValue>" +
+                "<ParaName>MACAddress</ParaName><ParaValue>AA:BB:CC:DD:EE:99</ParaValue>" +
+                "<ParaName>IPAddress</ParaName><ParaValue>192.168.1.20</ParaValue></Instance>" +
+                "</OBJ_ACCESSDEV_ID></ajax_response_xml_root>",
+        )
+        val c = client()
+        c.snapshot()
+        val report = c.diagnosticsReport()
+        assertTrue(report, report.contains("pageType: CHANGE_PASSWORD -> MAIN"))
+        assertTrue(report, report.contains("title: ZXHN H188A"))
+        assertTrue(report, report.contains("elementIds:"))
+        assertTrue(report, report.contains("discoveredViewIds:"))
+        assertTrue(report, report.contains("dslWanStatus: ok"))
+        assertTrue(report, report.contains("lanMgrIpv4: 404"))
+        assertTrue(report, report.contains("OBJ_ACCESSDEV_ID"))
+        // Strict privacy checks: no password, tokens, cookie values, MACs, SSIDs, or IPs.
+        val forbidden = listOf(
+            correctPassword,
+            preLoginToken,
+            sessionToken,
+            loginToken,
+            viewToken,
+            "abc123",
+            "AA:BB:CC:DD:EE:99",
+            "FakeHome",
+            "192.168.1.20",
+            "1.1.1.1",
+            "SecretLaptop",
+        )
+        for (secret in forbidden) {
+            assertFalse("Diagnostics report leaked '$secret':\n$report", report.contains(secret))
+        }
+    }
+
+    private fun gatePageHtml(mode: GateMode): String = when (mode) {
+        GateMode.CHANGE_PWD_WITH_SKIP_AND_CANCEL ->
+            "<html><title>ZXHN H188A</title>" +
+                "<form id=\"fLogin\">" +
+                "<span id=\"login_warn_span\">Note: For security, please modify the initial password.</span>" +
+                "<input type=\"hidden\" id=\"action\" name=\"action\" value=\"\">" +
+                "<input type=\"hidden\" name=\"_sessionTOKEN\" value=\"$sessionToken\">" +
+                "<input type=\"hidden\" id=\"encode\" name=\"encode\" value=\"\">" +
+                "<input id=\"Username\" name=\"Username\" value=\"vodafone\" readonly>" +
+                "<input id=\"Password\" name=\"Password\" type=\"password\">" +
+                "<input id=\"NewPassword\" name=\"NewPassword\" type=\"password\">" +
+                "<button id=\"Btn_custom_skip\" type=\"button\">Skip</button>" +
+                "<button id=\"Btn_cancel\" type=\"button\">Cancel</button>" +
+                "<button id=\"Btn_apply\" type=\"button\">Apply</button>" +
+                "</form>" +
+                "<script>" +
+                "var pub = \"${pemWithLiteralNewlines()}\";" +
+                "\$(\"#Btn_custom_skip\").click(function(){\$.post(\"/?_type=hiddenData&_tag=skipWizard_data\",\"IF_ACTION=skip\",undefined,\"xml\");\$(\"#Btn_cancel\").click();});" +
+                "\$(\"#Btn_cancel\").click(function(){\$(\"#Password\").attr(\"encode\",\"1\");\$(\"#action\").val(\"changepwd_cancel\");\$.post(\"/?_type=loginData&_tag=login_changepwd\",{},undefined,\"json\");});" +
+                "</script></html>"
+        GateMode.CHANGE_PWD_NO_CANCEL ->
+            "<html><title>ZXHN H188A</title>" +
+                "<form id=\"fLogin\">" +
+                "<span id=\"login_warn_span\">Please modify the initial password.</span>" +
+                "<input type=\"hidden\" id=\"action\" name=\"action\" value=\"\">" +
+                "<input id=\"Password\" name=\"Password\" type=\"password\">" +
+                "<input id=\"NewPassword\" name=\"NewPassword\" type=\"password\">" +
+                "<button id=\"Btn_apply\" type=\"button\">Apply</button>" +
+                "</form>" +
+                "<script>\$.post(\"/?_type=loginData&_tag=login_changepwd\",{});</script></html>"
+        GateMode.WIZARD_WITH_SKIP ->
+            "<html><title>ZXHN H188A</title>" +
+                "<div id=\"wizard_wrapper\"><button id=\"Btn_custom_skip\" type=\"button\">Skip</button></div>" +
+                "<script>\$(\"#Btn_custom_skip\").click(function(){\$.post(\"/?_type=hiddenData&_tag=skipWizard_data\",\"IF_ACTION=skip\",undefined,\"xml\");});</script></html>"
+        GateMode.ANOTHER_USER ->
+            "<html><title>ZXHN H188A</title>" +
+                "<div id=\"confirmLayer\"><span id=\"confirmMsg\">Another user has already logged in.</span></div>" +
+                "</html>"
+        GateMode.NONE -> ""
     }
 
     private fun syntheticCert(encodedBytes: ByteArray): java.security.cert.X509Certificate =

@@ -6,6 +6,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -74,6 +76,7 @@ import com.ahmedsameh.routerh188a.ui.components.SpeedGaugeCard
 import com.ahmedsameh.routerh188a.ui.components.StatusPill
 import com.ahmedsameh.routerh188a.ui.components.copySensitiveToClipboard
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun OverviewTab(
     snapshot: RouterSnapshot?,
@@ -89,6 +92,7 @@ fun OverviewTab(
     onOpenWifi: () -> Unit,
     onOpenDevices: () -> Unit,
     onRebootClick: () -> Unit,
+    onCopyDiagnostics: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val ext = LocalRouterColors.current
@@ -145,7 +149,10 @@ fun OverviewTab(
                             color = MaterialTheme.colorScheme.onErrorContainer,
                         )
                         Spacer(Modifier.height(12.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
                             Button(
                                 onClick = onRetry,
                                 enabled = !isLoading,
@@ -162,6 +169,20 @@ fun OverviewTab(
                                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.4f)),
                             ) {
                                 Text("إعدادات الاتصال", color = MaterialTheme.colorScheme.onErrorContainer)
+                            }
+                            OutlinedButton(
+                                onClick = onCopyDiagnostics,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.4f)),
+                                modifier = Modifier.testTag("copy_diagnostics_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ContentCopy,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onErrorContainer,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text("نسخ التشخيص", color = MaterialTheme.colorScheme.onErrorContainer)
                             }
                         }
                     }
@@ -214,6 +235,15 @@ fun OverviewTab(
                     ),
                     containerColor = ext.warningContainer,
                     contentColor = ext.onWarningContainer,
+                    action = {
+                        OutlinedButton(
+                            onClick = onCopyDiagnostics,
+                            border = BorderStroke(1.dp, ext.onWarningContainer.copy(alpha = 0.4f)),
+                            modifier = Modifier.testTag("partial_copy_diagnostics_button"),
+                        ) {
+                            Text("نسخ التشخيص", color = ext.onWarningContainer)
+                        }
+                    },
                 )
             }
         }

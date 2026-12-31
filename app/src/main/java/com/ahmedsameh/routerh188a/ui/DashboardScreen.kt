@@ -52,6 +52,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.ahmedsameh.routerh188a.data.ConnectedDevice
 import com.ahmedsameh.routerh188a.data.NetworkValidators
@@ -83,8 +87,15 @@ fun RouterDashboard(
         return
     }
 
+    val context = LocalContext.current
     val ext = LocalRouterColors.current
     val snackbarHostState = remember { SnackbarHostState() }
+    val copyDiagnostics: () -> Unit = {
+        val report = viewModel.diagnosticsReport()
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        cm?.setPrimaryClip(ClipData.newPlainText("LinePulse Diagnostics", report))
+        viewModel.postMessage("تم نسخ تقرير التشخيص.")
+    }
 
     val overviewListState = rememberLazyListState()
     val wifiListState = rememberLazyListState()
@@ -384,6 +395,7 @@ fun RouterDashboard(
                                             onOpenWifi = { viewModel.selectTab(RouterTab.WIFI) },
                                             onOpenDevices = { viewModel.selectTab(RouterTab.DEVICES_DNS) },
                                             onRebootClick = { showRebootDialog = true },
+                                            onCopyDiagnostics = copyDiagnostics,
                                         )
 
                                         RouterTab.WIFI -> WifiTab(
@@ -484,6 +496,7 @@ fun RouterDashboard(
                                                 }
                                             },
                                             routerFirmware = uiState.snapshot?.status?.firmware,
+                                            onCopyDiagnostics = copyDiagnostics,
                                         )
                                     }
                             }

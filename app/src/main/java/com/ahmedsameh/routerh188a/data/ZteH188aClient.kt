@@ -52,6 +52,9 @@ class ZteH188aClient(
         session.resetAuthFailure()
     }
 
+    /** Returns a names-only LTR diagnostics report (no secrets, tokens, MACs, SSIDs, or IPs). */
+    fun diagnosticsReport(): String = session.formatDiagnosticsReport()
+
     override suspend fun snapshot(): RouterSnapshot = withContext(Dispatchers.IO) {
         session.serialized {
             session.withSnapshotReloginBudget {
@@ -75,12 +78,19 @@ class ZteH188aClient(
                 var currentSectionKey: String? = null
                 var timedOut = false
 
+                session.resetSectionDiagnostics()
+                val unsupportedViews = mutableSetOf<String>()
+
                 suspend fun section(key: String, block: suspend () -> String): String? {
                     currentSectionKey = key
                     return try {
                         val value = block()
                         sectionStates[key] = SectionState.LOADED
                         value
+                    } catch (e: ZteRouterSession.ViewUnsupportedException) {
+                        sectionStates[key] = SectionState.UNSUPPORTED
+                        sectionErrors[key] = e.message ?: "هذا القسم غير مدعوم على إصدار الفيرموير الحالي."
+                        null
                     } catch (e: ZteRouterSession.RouterAuthException) {
                         sectionStates[key] = SectionState.FAILED
                         if (e.shouldLatch) {
@@ -103,6 +113,65 @@ class ZteH188aClient(
                     }
                 }
 
+                suspend fun fetchWithFallbacks(
+                    candidates: List<Pair<String, String>>,
+                ): String {
+                    val discoveredViews = session.getDiscoveredViewIds().toSet()
+                    val tried = mutableSetOf<Pair<String, String>>()
+                    var firstError: Exception? = null
+                    var sawUnsupported: ZteRouterSession.ViewUnsupportedException? = null
+
+                    // Primary candidate is always tried first.
+                    val ordered = buildList {
+                        if (candidates.isNotEmpty()) add(candidates.first())
+                        for (candidate in candidates.drop(1)) {
+                            val (viewTag, dataTag) = candidate
+                            if (discoveredViews.isEmpty() || viewTag in discoveredViews) {
+                                add(candidate)
+                            } else {
+                                // Also include if the primary view itself exposes the data tag.
+                                val primaryView = candidates.firstOrNull()?.first
+                                if (primaryView != null) {
+                                    val luaTags = session.getDiscoveredLuaTags(primaryView)
+                                    if (luaTags.any { it == dataTag || it.startsWith("${dataTag.substringBefore('&')}&") }) {
+                                        add(primaryView to dataTag)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    for ((idx, pair) in ordered.withIndex()) {
+                        if (!tried.add(pair)) continue
+                        val (viewTag, dataTag) = pair
+                        if (viewTag in unsupportedViews) continue
+                        // Only try fallbacks when the primary returned ViewUnsupportedException (404 / alive-timeout),
+                        // or when the router itself listed this exact view/data tag in discovery.
+                        if (idx > 0 && sawUnsupported == null) break
+                        try {
+                            return session.fetchSection(viewTag, dataTag)
+                        } catch (e: ZteRouterSession.ViewUnsupportedException) {
+                            if (e.message?.contains("غير مدعوم") == true || e.message?.contains("404") == true) {
+                                unsupportedViews += viewTag
+                            }
+                            if (sawUnsupported == null) sawUnsupported = e
+                            if (firstError == null) firstError = e
+                        } catch (e: ZteRouterSession.RouterAuthException) {
+                            throw e
+                        } catch (e: TimeoutCancellationException) {
+                            throw e
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            if (firstError == null) firstError = e
+                            if (idx == 0) throw e
+                        }
+                    }
+                    throw firstError ?: ZteRouterSession.ViewUnsupportedException(
+                        candidates.firstOrNull()?.first.orEmpty(),
+                    )
+                }
+
                 try {
                     withTimeout(snapshotTimeoutMs) {
                         info = requireSupportedInfo()
@@ -111,22 +180,64 @@ class ZteH188aClient(
                         // Sequential on purpose: the router Lua httpd handles one
                         // slow page at a time; parallelism caused session drops.
                         dslXml = section("dsl") {
-                            session.fetchSection("dslWanStatus", "dsl_interface_status_lua.lua")
+                            fetchWithFallbacks(
+                                listOf(
+                                    "dslWanStatus" to "dsl_interface_status_lua.lua",
+                                    "dslWanStatus" to "wan_internetstatus_lua.lua&TypeUplink=1&pageType=1",
+                                    "ethWanStatus" to "wan_internetstatus_lua.lua&TypeUplink=2&pageType=1",
+                                    "statusMgr" to "devmgr_statusmgr_lua.lua",
+                                ),
+                            )
                         }
                         wanCfgXml = section("wanConfig") {
-                            session.fetchSection("wan_dsluser_config", "wan_dsluser_config_lua.lua")
+                            fetchWithFallbacks(
+                                listOf(
+                                    "wan_dsluser_config" to "wan_dsluser_config_lua.lua",
+                                    "dslWanStatus" to "wan_internetstatus_lua.lua&TypeUplink=1&pageType=1",
+                                    "ethWanStatus" to "wan_internetstatus_lua.lua&TypeUplink=2&pageType=1",
+                                ),
+                            )
                         }
                         wifiXml = section("wifi_status") {
-                            session.fetchSection("wlanBasic", "wlan_status_lua.lua")
+                            fetchWithFallbacks(
+                                listOf(
+                                    "wlanBasic" to "wlan_status_lua.lua",
+                                    "wlanBasic" to "wlan_wlansssidconf_lua.lua",
+                                    "wlanBasic" to "wlan_wlanssidconf_lua.lua",
+                                    "wlanConfig" to "wlan_status_lua.lua",
+                                    "wlanConfig" to "wlan_wlansssidconf_lua.lua",
+                                    "wlanConfig" to "wlan_wlanssidconf_lua.lua",
+                                ),
+                            )
                         }
                         radioXml = section("wifi_radio") {
-                            session.fetchSection("wlanBasic", "wlan_basiconoff_lua.lua")
+                            fetchWithFallbacks(
+                                listOf(
+                                    "wlanBasic" to "wlan_basiconoff_lua.lua",
+                                    "wlanBasic" to "wlan_wlanbasiconoff_lua.lua",
+                                    "wlanConfig" to "wlan_basiconoff_lua.lua",
+                                    "wlanConfig" to "wlan_wlanbasiconoff_lua.lua",
+                                ),
+                            )
                         }
                         devicesXml = section("devices") {
-                            session.fetchSection("localNetStatus", "dhcp4s_dhcphostinfo_m.lua")
+                            fetchWithFallbacks(
+                                listOf(
+                                    "localNetStatus" to "dhcp4s_dhcphostinfo_m.lua",
+                                    "localNetStatus" to "accessdev_ssiddev_lua.lua",
+                                    "localNetStatus" to "accessdev_landevs_lua.lua",
+                                    "homePage" to "accessdev_homepage_lua.lua",
+                                    "homePage" to "wlan_homepage_lua.lua",
+                                ),
+                            )
                         }
                         dhcpXml = section("dns") {
-                            session.fetchSection("lanMgrIpv4", "dhcp4s_dhcpbasiccfg_lua.lua")
+                            fetchWithFallbacks(
+                                listOf(
+                                    "lanMgrIpv4" to "dhcp4s_dhcpbasiccfg_lua.lua",
+                                    "lanMgrIpv4" to "Localnet_LanMgrIpv4_DHCPBasicCfg_lua.lua",
+                                ),
+                            )
                         }
                     }
                 } catch (_: TimeoutCancellationException) {
