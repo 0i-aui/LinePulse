@@ -278,7 +278,12 @@ class FakeRouterServerTest {
             val method = req.method
             when {
                 path == "/" && method == "GET" && type == null -> {
-                    if (sawLoginPost) sawRootGetAfterLoginPost = true
+                    // Like the real web UI, only a page navigation counts, not an AJAX GET.
+                    if (sawLoginPost && req.headers["x-requested-with"] == null &&
+                        req.headers["user-agent"].orEmpty().startsWith("Mozilla/")
+                    ) {
+                        sawRootGetAfterLoginPost = true
+                    }
                     respond(
                         "<html><script>var pub = \"${pemWithLiteralNewlines()}\";</script>" +
                             "<input type=\"hidden\" name=\"_sessionTOKEN\" value=\"\"></html>",
@@ -899,7 +904,7 @@ class FakeRouterServerTest {
             "dhcp4s_dhcphostinfo_m.lua", "dhcp4s_dhcpbasiccfg_lua.lua",
         ).associateWith { timeoutBody }
         val message = runCatching { client().snapshot() }.exceptionOrNull()?.message.orEmpty()
-        assertTrue(message, message.contains("[d2 dsl_interface_status"))
+        assertTrue(message, message.contains("[d3 dsl_interface_status"))
         assertTrue(message, message.contains("err=SessionTimeout"))
         assertTrue(message, !message.contains(correctPassword) && !message.contains(preLoginToken))
     }
