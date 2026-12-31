@@ -10,12 +10,14 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.withContext
 import java.net.InetSocketAddress
 import java.net.Socket
+import kotlin.math.abs
 
 data class PingTargetResult(
     val label: String,
@@ -23,6 +25,21 @@ data class PingTargetResult(
     val reachable: Boolean,
     val latencyMs: Long?,
 )
+
+data class PingSummary(
+    val label: String,
+    val host: String,
+    val sent: Int,
+    val received: Int,
+    val lossPercent: Int,
+    val minMs: Long?,
+    val avgMs: Long?,
+    val maxMs: Long?,
+    val jitterMs: Long?,
+    val samplesMs: List<Long?>,
+) {
+    val reachable: Boolean get() = received > 0
+}
 
 object NetworkDiagnostics {
 
@@ -94,6 +111,58 @@ object NetworkDiagnostics {
                 async { probeTcp(label, host, port) }
             }.awaitAll()
         }
+    }
+
+    suspend fun measureContinuousLatencies(
+        gatewayIp: String,
+        rounds: Int = 4,
+        gapMs: Long = 120L,
+    ): List<PingSummary> = withContext(Dispatchers.IO) {
+        val safeRounds = rounds.coerceIn(1, 10)
+        val targets = defaultTargets(gatewayIp)
+        coroutineScope {
+            targets.map { (label, host, port) ->
+                async {
+                    val samples = ArrayList<Long?>(safeRounds)
+                    for (i in 0 until safeRounds) {
+                        val res = probeTcp(label, host, port)
+                        samples.add(if (res.reachable) res.latencyMs else null)
+                        if (i < safeRounds - 1 && gapMs > 0L) {
+                            delay(gapMs)
+                        }
+                    }
+                    computePingSummary(label, host, samples)
+                }
+            }.awaitAll()
+        }
+    }
+
+    internal fun computePingSummary(
+        label: String,
+        host: String,
+        samples: List<Long?>,
+    ): PingSummary {
+        val sent = samples.size
+        val ok = samples.filterNotNull()
+        val received = ok.size
+        val lossPercent = if (sent == 0) 100 else (((sent - received) * 100.0) / sent).toInt().coerceIn(0, 100)
+        val minMs = ok.minOrNull()
+        val maxMs = ok.maxOrNull()
+        val avgMs = if (ok.isNotEmpty()) ok.average().toLong() else null
+        val deltas = ok.zipWithNext { a, b -> abs(b - a) }
+        val jitterMs = if (deltas.isNotEmpty()) deltas.average().toLong() else null
+        return PingSummary(
+            label = label,
+            host = host,
+            sent = sent,
+            received = received,
+            lossPercent = lossPercent,
+            minMs = minMs,
+            avgMs = avgMs,
+            maxMs = maxMs,
+            jitterMs = jitterMs,
+            samplesMs = samples,
+        )
     }
 
     private fun probeTcp(label: String, host: String, port: Int): PingTargetResult {

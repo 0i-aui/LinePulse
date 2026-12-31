@@ -1,5 +1,9 @@
 package com.ahmedsameh.routerh188a.ui.tabs
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.selection.selectable
@@ -36,6 +40,7 @@ import androidx.compose.material.icons.rounded.Lan
 import androidx.compose.material.icons.rounded.NetworkCheck
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SearchOff
+import androidx.compose.material.icons.rounded.Troubleshoot
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -69,9 +74,12 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.ahmedsameh.routerh188a.data.ConnectedDevice
 import com.ahmedsameh.routerh188a.data.DnsPreset
+import com.ahmedsameh.routerh188a.data.LanScanState
+import com.ahmedsameh.routerh188a.data.MacVendorLookup
 import com.ahmedsameh.routerh188a.ui.components.AlertBanner
 import com.ahmedsameh.routerh188a.data.DnsPresets
 import com.ahmedsameh.routerh188a.data.NetworkValidators
+import com.ahmedsameh.routerh188a.data.PingSummary
 import com.ahmedsameh.routerh188a.data.PingTargetResult
 import com.ahmedsameh.routerh188a.data.RouterSnapshot
 import com.ahmedsameh.routerh188a.data.SectionState
@@ -99,13 +107,21 @@ fun DevicesAndDnsTab(
     writesEnabled: Boolean = false,
     hideSensitiveInfo: Boolean,
     pingResults: List<PingTargetResult>,
+    pingSummaries: List<PingSummary> = emptyList(),
     isPinging: Boolean,
+    lanScanState: LanScanState = LanScanState(),
+    isScanningLan: Boolean = false,
+    lanScanError: String? = null,
+    gatewayIp: String = "192.168.1.1",
     onCopiedMessage: (String) -> Unit,
     onManualBlockClick: () -> Unit,
     onRenameDevice: (ConnectedDevice) -> Unit,
     onToggleBlock: (ConnectedDevice, Boolean) -> Unit,
     onApplyDns: (String, String) -> Unit,
     onRunPing: () -> Unit,
+    onStartLanScan: () -> Unit = {},
+    onCancelLanScan: () -> Unit = {},
+    onScanPorts: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
     val ext = LocalRouterColors.current
@@ -157,8 +173,8 @@ fun DevicesAndDnsTab(
         }
     }
 
-    val primaryValid = primaryDns.isBlank() || NetworkValidators.isValidIpv4(primaryDns)
-    val secondaryValid = secondaryDns.isBlank() || NetworkValidators.isValidIpv4(secondaryDns)
+    val primaryValid = remember(primaryDns) { primaryDns.isBlank() || NetworkValidators.isValidIpv4(primaryDns) }
+    val secondaryValid = remember(secondaryDns) { secondaryDns.isBlank() || NetworkValidators.isValidIpv4(secondaryDns) }
 
     LazyColumn(
         state = listState,
@@ -168,8 +184,22 @@ fun DevicesAndDnsTab(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
+        // LOCAL LAN SUBNET SCANNER (works without router login — Fing mode)
+        item(key = "lan_scanner", contentType = "lan_scanner") {
+            LanScannerCard(
+                scanState = lanScanState,
+                isScanning = isScanningLan,
+                errorMessage = lanScanError,
+                gatewayIp = gatewayIp,
+                hideSensitiveInfo = hideSensitiveInfo,
+                onStartScan = onStartLanScan,
+                onCancelScan = onCancelLanScan,
+                onScanPorts = onScanPorts,
+            )
+        }
+
         // SEARCH & FILTERS
-        item(key = "devices_header") {
+        item(key = "devices_header", contentType = "devices_header") {
             ElevatedSectionCard(
                 title = SectionStateLabels.formatDevicesHeaderTitle(devicesState, allDevices.size),
                 icon = Icons.Rounded.Devices,
@@ -237,6 +267,15 @@ fun DevicesAndDnsTab(
                         )
                     }
                 }
+                AnimatedVisibility(visible = searchQuery.isNotBlank() && devicesState == SectionState.LOADED) {
+                    Text(
+                        text = "عرض ${filteredDevices.size} من ${allDevices.size}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(top = 6.dp),
+                    )
+                }
                 Spacer(Modifier.height(8.dp))
                 Text(
                     text = "ملاحظة: الظهور في جدول DHCP لا يضمن اتصال الجهاز حاليًا.",
@@ -248,7 +287,7 @@ fun DevicesAndDnsTab(
 
         // DEVICE LIST
         if (devicesState != SectionState.LOADED) {
-            item(key = "devices_error_or_unknown") {
+            item(key = "devices_error_or_unknown", contentType = "banner") {
                 AlertBanner(
                     icon = Icons.Rounded.Info,
                     title = if (devicesState == SectionState.FAILED) "تعذرت قراءة قائمة الأجهزة" else "حالة الأجهزة غير معروفة",
@@ -259,7 +298,7 @@ fun DevicesAndDnsTab(
                 )
             }
         } else if (filteredDevices.isEmpty()) {
-            item(key = "devices_empty") {
+            item(key = "devices_empty", contentType = "empty_state") {
                 Surface(
                     shape = MaterialTheme.shapes.large,
                     color = MaterialTheme.colorScheme.surfaceContainer,
@@ -294,7 +333,11 @@ fun DevicesAndDnsTab(
                 }
             }
         } else {
-            items(filteredDevices, key = { NetworkValidators.normalizeMac(it.macAddress) }) { device ->
+            items(
+                items = filteredDevices,
+                key = { NetworkValidators.normalizeMac(it.macAddress) },
+                contentType = { "device" },
+            ) { device ->
                 val alias = normalizedAliases[NetworkValidators.normalizeMac(device.macAddress)]
                 DeviceCard(
                     device = device,
@@ -302,18 +345,20 @@ fun DevicesAndDnsTab(
                     hideSensitiveInfo = hideSensitiveInfo,
                     isBusy = isBusy,
                     writesEnabled = writesEnabled,
+                    modifier = Modifier.animateItem(),
                     onRename = { onRenameDevice(device) },
                     onCopyMac = {
                         copySensitiveToClipboard(context, "MAC Address", device.macAddress)
                         onCopiedMessage("تم نسخ MAC (كمحتوى حساس)")
                     },
+                    onScanPorts = { onScanPorts(device.ipAddress) },
                     onToggleBlock = { onToggleBlock(device, !device.isBlocked) },
                 )
             }
         }
 
         // DNS PRESETS GRID
-        item(key = "dns_presets") {
+        item(key = "dns_presets", contentType = "dns_presets") {
             ElevatedSectionCard(
                 title = "إعدادات DNS السريعة",
                 icon = Icons.Rounded.Dns,
@@ -412,22 +457,67 @@ fun DevicesAndDnsTab(
             }
         }
 
-        // TCP CONNECT LATENCY DIAGNOSTICS
-        item(key = "ping_diagnostics") {
+        // TCP CONNECT LATENCY DIAGNOSTICS (MULTI-SAMPLE + JITTER + LOSS)
+        item(key = "ping_diagnostics", contentType = "ping_diagnostics") {
             ElevatedSectionCard(
-                title = "فحص زمن اتصال TCP (منفذ 443)",
+                title = "فحص زمن الاتصال (Jitter & Loss)",
                 icon = Icons.Rounded.NetworkCheck,
             ) {
                 Text(
-                    text = "يقيس زمن اتصال TCP بالمنفذ 443 للراوتر محليًا وخوادم DNS خارجية (1.1.1.1 و8.8.8.8 و9.9.9.9) عند الضغط على الزر فقط.",
+                    text = "يُرسل 4 فحوصات TCP على منفذ 443 لكل هدف لحساب المتوسط وJitter ونسبة الفقد عند الضغط على الزر فقط.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                if (pingResults.isNotEmpty()) {
+                if (pingSummaries.isNotEmpty() || pingResults.isNotEmpty()) {
+                    val reachableLatencies = remember(pingResults) {
+                        pingResults.mapNotNull { if (it.reachable) it.latencyMs else null }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        StatusPill(
+                            text = "متاح: ${reachableLatencies.size}/${pingResults.size}",
+                            containerColor = if (reachableLatencies.isNotEmpty()) {
+                                MaterialTheme.colorScheme.tertiaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.errorContainer
+                            },
+                            contentColor = if (reachableLatencies.isNotEmpty()) {
+                                MaterialTheme.colorScheme.onTertiaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onErrorContainer
+                            },
+                        )
+                        reachableLatencies.minOrNull()?.let { bestMs ->
+                            StatusPill(
+                                text = "الأفضل: $bestMs ms",
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                contentColor = MaterialTheme.colorScheme.onSurface,
+                                monospace = true,
+                            )
+                        }
+                        if (reachableLatencies.isNotEmpty()) {
+                            val avgMs = reachableLatencies.average().toInt()
+                            StatusPill(
+                                text = "المتوسط: $avgMs ms",
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                contentColor = MaterialTheme.colorScheme.onSurface,
+                                monospace = true,
+                            )
+                        }
+                    }
                     Spacer(Modifier.height(12.dp))
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        pingResults.forEach { res ->
-                            PingResultRow(result = res)
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        if (pingSummaries.isNotEmpty()) {
+                            pingSummaries.forEach { summary ->
+                                PingSummaryRow(summary = summary)
+                            }
+                        } else {
+                            pingResults.forEach { res ->
+                                PingResultRow(result = res)
+                            }
                         }
                     }
                 }
@@ -464,16 +554,21 @@ private fun DeviceCard(
     writesEnabled: Boolean,
     onRename: () -> Unit,
     onCopyMac: () -> Unit,
+    onScanPorts: () -> Unit,
     onToggleBlock: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val ext = LocalRouterColors.current
     val displayName = alias ?: device.name
     val displayedMac = if (hideSensitiveInfo) device.macMasked else device.macAddress
     val displayedIp = if (hideSensitiveInfo) device.ipMasked else device.ipAddress
+    val vendor = remember(device.macAddress) { MacVendorLookup.lookup(device.macAddress) }
+    val canScanPorts = remember(device.ipAddress) { NetworkValidators.isPrivateLanIpv4(device.ipAddress) }
     val deviceIcon = when {
         device.isBlocked -> Icons.Rounded.Block
         device.connectionType.contains("LAN", ignoreCase = true) -> Icons.Rounded.Lan
-        device.connectionType.contains("Wi-Fi", ignoreCase = true) -> Icons.Rounded.Wifi
+        device.connectionType.contains("Wi-Fi", ignoreCase = true) ||
+            device.connectionType.contains("SSID", ignoreCase = true) -> Icons.Rounded.Wifi
         else -> Icons.Rounded.Devices
     }
     val tint = if (device.isBlocked) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
@@ -487,7 +582,7 @@ private fun DeviceCard(
         shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.surfaceContainer,
         border = BorderStroke(1.dp, ext.cardBorder),
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
             Row(
@@ -542,20 +637,48 @@ private fun DeviceCard(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
+                    Spacer(Modifier.height(4.dp))
+                    val showConnPill = device.connectionType.isNotBlank() && device.connectionType != "--"
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        if (showConnPill) {
+                            StatusPill(
+                                text = device.connectionType,
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                monospace = true,
+                            )
+                        }
+                        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                            Text(
+                                text = displayedIp,
+                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                     Spacer(Modifier.height(2.dp))
                     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                        Text(
-                            text = "${device.connectionType} • $displayedIp",
-                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFontFamily),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
                         Text(
                             text = displayedMac,
                             style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
                             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
                             maxLines = 1,
+                        )
+                    }
+                    if (vendor != null) {
+                        Spacer(Modifier.height(4.dp))
+                        val isRandom = vendor == MacVendorLookup.RANDOMIZED_LABEL
+                        StatusPill(
+                            text = vendor,
+                            containerColor = if (isRandom) ext.warningContainer
+                            else MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                            contentColor = if (isRandom) ext.onWarningContainer
+                            else MaterialTheme.colorScheme.onSecondaryContainer,
                         )
                     }
                 }
@@ -582,6 +705,16 @@ private fun DeviceCard(
                             contentDescription = "نسخ MAC",
                             modifier = Modifier.size(19.dp),
                         )
+                    }
+                    if (canScanPorts) {
+                        IconButton(onClick = onScanPorts) {
+                            Icon(
+                                imageVector = Icons.Rounded.Troubleshoot,
+                                contentDescription = "فحص منافذ الجهاز",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(19.dp),
+                            )
+                        }
                     }
                 }
                 OutlinedButton(
@@ -694,6 +827,11 @@ private fun PingResultRow(result: PingTargetResult) {
         !result.reachable || latency == null -> 0f
         else -> (latency / 200f).coerceIn(0.06f, 1f)
     }
+    val animatedProgress by animateFloatAsState(
+        targetValue = progress,
+        animationSpec = spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessLow),
+        label = "ping_progress",
+    )
 
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(
@@ -737,7 +875,7 @@ private fun PingResultRow(result: PingTargetResult) {
             )
         }
         LinearProgressIndicator(
-            progress = { progress },
+            progress = { animatedProgress },
             color = color,
             trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
             modifier = Modifier

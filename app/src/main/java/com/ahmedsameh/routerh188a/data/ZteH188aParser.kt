@@ -601,7 +601,13 @@ object ZteH188aParser {
         val (upNoise, hasUpNoise, upNoiseRaw) = parseDb("Upstream_noise_margin", "SNR الرفع")
         val crcRaw = params["DownCrc_errors"]?.trim()?.toIntOrNull()
         val hasCrc = crcRaw != null && crcRaw >= 0
-        val modulation = modulationRaw?.trim()?.takeIf { it.isNotEmpty() } ?: "--"
+        val moduleType = params["Module_type"]?.trim()?.takeIf { it.isNotEmpty() }
+        val profile = params["CurrentProfile"]?.trim()?.takeIf { it.isNotEmpty() }
+        val modulation = when {
+            moduleType != null && profile != null -> "$moduleType ($profile)"
+            moduleType != null -> moduleType
+            else -> modulationRaw?.trim()?.takeIf { it.isNotEmpty() } ?: "--"
+        }
 
         return DslInfo(
             lineStatus = params["Status"]?.trim()?.takeIf { it.isNotEmpty() } ?: "--",
@@ -632,8 +638,12 @@ object ZteH188aParser {
         )
     }
 
-    fun parseXdslMode(wanConfigXml: String): String? =
-        parseFlatParams(wanConfigXml)["XdslMode"]?.trim()?.takeIf { it.isNotEmpty() }
+    fun parseXdslMode(wanConfigXml: String): String? {
+        val modes = parseXmlInstances(wanConfigXml)
+            .mapNotNull { it["XdslMode"]?.trim()?.takeIf { v -> v.isNotEmpty() } }
+        return modes.firstOrNull { it.equals("ptm", ignoreCase = true) }
+            ?: modes.firstOrNull()
+    }
 
     /**
      * Wi-Fi read state from wlan_status_lua.lua (APN instances) plus
@@ -853,6 +863,74 @@ object ZteH188aParser {
             serverEnabled = flat["ServerEnable"]?.trim()?.let { it == "1" },
             instId = flat["_InstID"]?.trim()?.takeIf { it.isNotEmpty() },
         )
+    }
+
+    /**
+     * Firewall summary from `firewall_homepage_lua.lua` (`OBJ_FWLEVEL_ID`: `Level`, `AntiAttack`).
+     * Returns null when neither field is reported.
+     */
+    fun parseFirewallInfo(xml: String): FirewallInfo? {
+        val objects = parseXmlObjectBlocks(xml)
+        val inst = objects["OBJ_FWLEVEL_ID"]?.firstOrNull()
+            ?: parseFlatParams(xml).takeIf { it.isNotEmpty() }
+            ?: return null
+        val level = inst["Level"]?.trim()?.takeIf { it.isNotEmpty() }
+        val antiAttackRaw = inst["AntiAttack"]?.trim()?.takeIf { it.isNotEmpty() }
+        val antiAttack = when (antiAttackRaw) {
+            "1" -> true
+            "0" -> false
+            else -> null
+        }
+        if (level == null && antiAttack == null) return null
+        return FirewallInfo(
+            level = level ?: RouterSnapshot.ABSENT_VALUE,
+            antiAttackEnabled = antiAttack,
+        )
+    }
+
+    /**
+     * Wi-Fi MAC-filter policies per SSID from `wlan_macfilteraclpolicy_lua.lua` (`OBJ_WLANACL_ID`).
+     */
+    fun parseWifiAclPolicies(xml: String): List<WifiAclPolicy> {
+        val objects = parseXmlObjectBlocks(xml)
+        val instances = objects["OBJ_WLANACL_ID"] ?: parseMacFilterSlots(xml)
+        return instances.mapNotNull { inst ->
+            val instId = inst["_InstID"]?.trim().orEmpty()
+            val policy = inst["ACLPolicy"]?.trim().orEmpty()
+            if (instId.isEmpty() && policy.isEmpty()) return@mapNotNull null
+            val alias = inst["Alias"]?.trim()?.takeIf { it.isNotEmpty() }
+                ?: instId.substringAfterLast('.').ifEmpty { RouterSnapshot.ABSENT_VALUE }
+            WifiAclPolicy(
+                instId = instId,
+                alias = alias,
+                policy = policy.ifEmpty { RouterSnapshot.ABSENT_VALUE },
+            )
+        }
+    }
+
+    /**
+     * Wi-Fi MAC-filter rules from `wlanadvanced_aclrule_lua.lua` (`OBJ_ACL_MACCFG_ID`).
+     * Skips entries without a valid MAC address; numeric XML entities in `Name`
+     * are already decoded by the single-pass decoder.
+     */
+    fun parseWifiAclRules(xml: String): List<WifiAclRule> {
+        val objects = parseXmlObjectBlocks(xml)
+        val instances = objects["OBJ_ACL_MACCFG_ID"] ?: parseXmlInstances(xml)
+        return instances.mapNotNull { inst ->
+            val macRaw = inst["MACAddress"]?.trim().orEmpty()
+            if (macRaw.isEmpty() || !NetworkValidators.isValidMac(macRaw)) return@mapNotNull null
+            val mac = NetworkValidators.normalizeMac(macRaw)
+            val instId = inst["_InstID"]?.trim().orEmpty()
+            val name = inst["Name"]?.trim()?.takeIf { it.isNotEmpty() } ?: "قاعدة MAC"
+            val iface = inst["Interface"]?.trim()?.takeIf { it.isNotEmpty() } ?: RouterSnapshot.ABSENT_VALUE
+            WifiAclRule(
+                instId = instId.ifEmpty { mac },
+                name = name,
+                macAddress = mac,
+                iface = iface,
+                macMasked = maskMac(mac),
+            )
+        }
     }
 
     /** MAC-filter policy slots from wlan_macfilteraclpolicy_lua.lua read. */

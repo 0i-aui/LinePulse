@@ -1,10 +1,15 @@
 package com.ahmedsameh.routerh188a.ui.components
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -33,6 +38,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -50,6 +56,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ahmedsameh.routerh188a.ui.JetBrainsMonoFontFamily
 import com.ahmedsameh.routerh188a.ui.LocalRouterColors
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 
 @Composable
@@ -320,34 +328,42 @@ fun SpeedGaugeCard(
                 modifier = Modifier.size(108.dp, 74.dp),
                 contentAlignment = Alignment.BottomCenter,
             ) {
-                Canvas(modifier = Modifier.matchParentSize()) {
-                    val strokeWidth = 10.dp.toPx()
-                    val diameter = size.width - strokeWidth
-                    val topLeft = Offset(strokeWidth / 2f, strokeWidth / 2f)
-                    val arcSize = Size(diameter, diameter)
-                    drawArc(
-                        color = trackColor,
-                        startAngle = 180f,
-                        sweepAngle = 180f,
-                        useCenter = false,
-                        topLeft = topLeft,
-                        size = arcSize,
-                        style = Stroke(width = strokeWidth, cap = StrokeCap.Round),
-                    )
-                    if (animatedRatio > 0.005f) {
-                        drawArc(
-                            brush = Brush.horizontalGradient(
-                                colors = listOf(accentColor.copy(alpha = 0.65f), accentColor),
-                            ),
-                            startAngle = 180f,
-                            sweepAngle = 180f * animatedRatio,
-                            useCenter = false,
-                            topLeft = topLeft,
-                            size = arcSize,
-                            style = Stroke(width = strokeWidth, cap = StrokeCap.Round),
-                        )
-                    }
-                }
+                Spacer(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .drawWithCache {
+                            val strokeWidth = 10.dp.toPx()
+                            val diameter = size.width - strokeWidth
+                            val topLeft = Offset(strokeWidth / 2f, strokeWidth / 2f)
+                            val arcSize = Size(diameter, diameter)
+                            val strokeStyle = Stroke(width = strokeWidth, cap = StrokeCap.Round)
+                            val arcBrush = Brush.horizontalGradient(
+                                colors = listOf(accentColor.copy(alpha = 0.6f), accentColor),
+                            )
+                            onDrawBehind {
+                                drawArc(
+                                    color = trackColor,
+                                    startAngle = 180f,
+                                    sweepAngle = 180f,
+                                    useCenter = false,
+                                    topLeft = topLeft,
+                                    size = arcSize,
+                                    style = strokeStyle,
+                                )
+                                if (animatedRatio > 0.005f) {
+                                    drawArc(
+                                        brush = arcBrush,
+                                        startAngle = 180f,
+                                        sweepAngle = 180f * animatedRatio,
+                                        useCenter = false,
+                                        topLeft = topLeft,
+                                        size = arcSize,
+                                        style = strokeStyle,
+                                    )
+                                }
+                            }
+                        },
+                )
                 CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -481,6 +497,190 @@ fun LtrTextField(
 
 fun formatDecimal1(value: Double): String =
     String.format(Locale.US, "%.1f", value)
+
+fun formatClockTime(timeMs: Long): String {
+    val formatter = SimpleDateFormat("HH:mm:ss", Locale.US)
+    return formatter.format(Date(timeMs))
+}
+
+@Composable
+fun UtilizationBar(
+    label: String,
+    currentMbps: Double,
+    maxMbps: Double,
+    accentColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    val ratio = if (maxMbps > 0.0) (currentMbps / maxMbps).toFloat().coerceIn(0f, 1f) else 0f
+    val animatedRatio by animateFloatAsState(
+        targetValue = ratio,
+        animationSpec = spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessLow),
+        label = "utilization_bar",
+    )
+    val trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
+    val pct = (ratio * 100f).toInt().coerceIn(0, 100)
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                Text(
+                    text = "${formatDecimal1(currentMbps)} / ${formatDecimal1(maxMbps)} Mb/s ($pct%)",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontWeight = FontWeight.SemiBold,
+                    ),
+                    color = accentColor,
+                )
+            }
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(7.dp)
+                .clip(RoundedCornerShape(50))
+                .background(trackColor),
+        ) {
+            if (animatedRatio > 0f) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(animatedRatio.coerceAtLeast(0.02f))
+                        .height(7.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(
+                            Brush.horizontalGradient(
+                                colors = listOf(accentColor.copy(alpha = 0.72f), accentColor),
+                            ),
+                        ),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun OverviewSkeleton(modifier: Modifier = Modifier) {
+    val ext = LocalRouterColors.current
+    val transition = rememberInfiniteTransition(label = "overview_shimmer")
+    val shimmerAlpha by transition.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 0.75f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 850, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "shimmer_alpha",
+    )
+    val placeholderColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = shimmerAlpha)
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        // Hero placeholder
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(176.dp)
+                .clip(MaterialTheme.shapes.extraLarge)
+                .background(placeholderColor),
+        )
+        // Quick action tiles placeholder
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            repeat(2) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(68.dp)
+                        .clip(MaterialTheme.shapes.medium)
+                        .background(placeholderColor),
+                )
+            }
+        }
+        // Speed gauges placeholder
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            repeat(2) {
+                Surface(
+                    shape = MaterialTheme.shapes.large,
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    border = BorderStroke(1.dp, ext.cardBorder),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(150.dp),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(64.dp)
+                                .height(14.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(placeholderColor),
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(96.dp, 64.dp)
+                                .clip(RoundedCornerShape(48.dp))
+                                .background(placeholderColor),
+                        )
+                        Box(
+                            modifier = Modifier
+                                .width(78.dp)
+                                .height(12.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(placeholderColor),
+                        )
+                    }
+                }
+            }
+        }
+        // DSL card placeholder
+        Surface(
+            shape = MaterialTheme.shapes.large,
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            border = BorderStroke(1.dp, ext.cardBorder),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(120.dp)
+                        .height(18.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(placeholderColor),
+                )
+                repeat(4) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(14.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(placeholderColor),
+                    )
+                }
+            }
+        }
+    }
+}
 
 fun copySensitiveToClipboard(
     context: android.content.Context,

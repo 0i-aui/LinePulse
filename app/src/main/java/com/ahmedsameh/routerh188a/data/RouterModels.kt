@@ -157,6 +157,25 @@ enum class SectionState {
     UNSUPPORTED,
 }
 
+data class FirewallInfo(
+    val level: String,
+    val antiAttackEnabled: Boolean?,
+)
+
+data class WifiAclPolicy(
+    val instId: String,
+    val alias: String,
+    val policy: String,
+)
+
+data class WifiAclRule(
+    val instId: String,
+    val name: String,
+    val macAddress: String,
+    val iface: String,
+    val macMasked: String,
+)
+
 data class RouterSnapshot(
     val status: RouterStatus,
     val wifi: WifiSettings,
@@ -165,6 +184,9 @@ data class RouterSnapshot(
     val primaryDns: String,
     val secondaryDns: String,
     val dnsSource: String? = null,
+    val firewall: FirewallInfo? = null,
+    val wifiAclPolicies: List<WifiAclPolicy> = emptyList(),
+    val wifiAclRules: List<WifiAclRule> = emptyList(),
     /** Non-empty when one or more router endpoints failed during partial fetch. */
     val sectionErrors: Map<String, String> = emptyMap(),
     /** Explicit per-section read outcome so failed/unattempted sections never look like real data. */

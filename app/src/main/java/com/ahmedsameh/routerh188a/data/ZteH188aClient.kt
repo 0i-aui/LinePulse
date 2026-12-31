@@ -75,6 +75,9 @@ class ZteH188aClient(
                 var radioXml: String? = null
                 var devicesXml: String? = null
                 var dhcpXml: String? = null
+                var firewallXml: String? = null
+                var aclPolicyXml: String? = null
+                var aclRulesXml: String? = null
                 var currentSectionKey: String? = null
                 var timedOut = false
 
@@ -227,8 +230,8 @@ class ZteH188aClient(
                                     "lanMgrIpv4" to "dhcp4s_dhcphostinfo_m.lua",
                                     "localNetStatus" to "accessdev_ssiddev_lua.lua",
                                     "localNetStatus" to "accessdev_landevs_lua.lua",
-                                    "homePage" to "accessdev_homepage_lua.lua",
-                                    "homePage" to "wlan_homepage_lua.lua",
+                                    "homePage" to "wlan_homepage_lua.lua&InstNum=5",
+                                    "homePage" to "accessdev_homepage_lua.lua&InstNum=6",
                                 ),
                             )
                         }
@@ -239,6 +242,28 @@ class ZteH188aClient(
                                     "lanMgrIpv4" to "Localnet_LanMgrIpv4_DHCPBasicCfg_lua.lua",
                                 ),
                             )
+                        }
+
+                        // Optional HAR-verified read-only extras: never fail or trigger
+                        // partial-error banners on firmware variants lacking these views.
+                        suspend fun optionalSection(viewTag: String, dataTag: String): String? = try {
+                            session.fetchSection(viewTag, dataTag)
+                        } catch (e: ZteRouterSession.RouterAuthException) {
+                            if (e.shouldLatch) throw e
+                            null
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            null
+                        }
+
+                        val discoveredViews = session.getDiscoveredViewIds().toSet()
+                        if (discoveredViews.isEmpty() || "homePage" in discoveredViews) {
+                            firewallXml = optionalSection("homePage", "firewall_homepage_lua.lua")
+                        }
+                        if (discoveredViews.isEmpty() || "wlanAdvanced" in discoveredViews) {
+                            aclPolicyXml = optionalSection("wlanAdvanced", "wlan_macfilteraclpolicy_lua.lua")
+                            aclRulesXml = optionalSection("wlanAdvanced", "wlanadvanced_aclrule_lua.lua")
                         }
                     }
                 } catch (_: TimeoutCancellationException) {
@@ -303,6 +328,9 @@ class ZteH188aClient(
                 }
                 val devices = devicesXml?.let { ZteH188aParser.parseDevices(it) } ?: emptyList()
                 val dnsInfo = dhcpXml?.let { ZteH188aParser.parseDnsInfo(it) }
+                val firewallInfo = firewallXml?.let { ZteH188aParser.parseFirewallInfo(it) }
+                val wifiAclPolicies = aclPolicyXml?.let { ZteH188aParser.parseWifiAclPolicies(it) }.orEmpty()
+                val wifiAclRules = aclRulesXml?.let { ZteH188aParser.parseWifiAclRules(it) }.orEmpty()
 
                 RouterSnapshot(
                     status = status,
@@ -312,6 +340,9 @@ class ZteH188aClient(
                     primaryDns = dnsInfo?.primary ?: "--",
                     secondaryDns = dnsInfo?.secondary ?: "--",
                     dnsSource = dnsInfo?.source,
+                    firewall = firewallInfo,
+                    wifiAclPolicies = wifiAclPolicies,
+                    wifiAclRules = wifiAclRules,
                     sectionErrors = sectionErrors.toMap(),
                     sectionStates = sectionStates.toMap(),
                 )
@@ -401,7 +432,7 @@ class ZteH188aClient(
                 "ServerEnable" to if (current.serverEnabled == false) "0" else "1",
                 "DNSServer1" to p,
                 "DNSServer2" to s,
-                "DnsServerSource" to (current.source ?: "1"),
+                "DnsServerSource" to (current.source ?: "0"),
             )
             val after = try {
                 session.postSection(
@@ -472,7 +503,7 @@ class ZteH188aClient(
                 "ServerEnable" to if (previous.serverEnabled == false) "0" else "1",
                 "DNSServer1" to previous.primary,
                 "DNSServer2" to prevSecondary,
-                "DnsServerSource" to (previous.source ?: "1"),
+                "DnsServerSource" to (previous.source ?: "0"),
             )
             session.postSection(
                 viewTag = "lanMgrIpv4",

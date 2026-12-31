@@ -4,8 +4,12 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.ahmedsameh.routerh188a.data.ConnectedDevice
+import com.ahmedsameh.routerh188a.data.LanScanState
+import com.ahmedsameh.routerh188a.data.LanScanner
 import com.ahmedsameh.routerh188a.data.NetworkDiagnostics
 import com.ahmedsameh.routerh188a.data.NetworkValidators
+import com.ahmedsameh.routerh188a.data.OpenPortResult
+import com.ahmedsameh.routerh188a.data.PingSummary
 import com.ahmedsameh.routerh188a.data.PingTargetResult
 import com.ahmedsameh.routerh188a.data.RouterClient
 import com.ahmedsameh.routerh188a.data.RouterConnectionSettings
@@ -53,11 +57,20 @@ data class RouterUiState(
     val testResultMessage: String? = null,
     val testResultIsSuccess: Boolean? = null,
     val pingResults: List<PingTargetResult> = emptyList(),
+    val pingSummaries: List<PingSummary> = emptyList(),
     val isPinging: Boolean = false,
+    val lanScanState: LanScanState = LanScanState(),
+    val isScanningLan: Boolean = false,
+    val lanScanError: String? = null,
+    val portScanHost: String? = null,
+    val portScanResults: List<OpenPortResult> = emptyList(),
+    val isScanningPorts: Boolean = false,
+    val portScanError: String? = null,
     val wifiSaveCount: Int = 0,
     val writesEnabled: Boolean = false,
     val authFailureLatched: Boolean = false,
     val manualLogoutLatched: Boolean = false,
+    val lastUpdatedTimeMs: Long? = null,
 )
 
 internal data class AutoRefreshGateInput(
@@ -145,6 +158,8 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
     private var loadJob: Job? = null
     private var autoRefreshJob: Job? = null
     private var pingJob: Job? = null
+    private var lanScanJob: Job? = null
+    private var portScanJob: Job? = null
     private var isForeground: Boolean = false
 
     private val _uiState = MutableStateFlow(
@@ -231,6 +246,7 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun selectTab(tab: RouterTab) {
+        if (_uiState.value.selectedTab == tab) return
         _uiState.update { it.copy(selectedTab = tab) }
     }
 
@@ -295,6 +311,7 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
                         loadError = null,
                         authFailureLatched = false,
                         manualLogoutLatched = false,
+                        lastUpdatedTimeMs = System.currentTimeMillis(),
                     )
                 }
             } catch (e: TimeoutCancellationException) {
@@ -427,6 +444,7 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
                 it.copy(
                     isBusy = false,
                     snapshot = null,
+                    lastUpdatedTimeMs = null,
                     manualLogoutLatched = true,
                     loadError = "تم تسجيل الخروج من جلسة الراوتر ومسح ملفات الجلسة من الذاكرة.",
                 )
@@ -568,13 +586,139 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
         pingJob = viewModelScope.launch {
             _uiState.update { it.copy(isPinging = true) }
             try {
-                val results = NetworkDiagnostics.measureLatencies(_uiState.value.connectionSettings.gatewayIp)
-                _uiState.update { it.copy(pingResults = results, isPinging = false) }
+                val summaries = NetworkDiagnostics.measureContinuousLatencies(
+                    gatewayIp = _uiState.value.connectionSettings.gatewayIp,
+                    rounds = 4,
+                )
+                val flatResults = summaries.map { summary ->
+                    PingTargetResult(
+                        label = summary.label,
+                        host = summary.host,
+                        reachable = summary.reachable,
+                        latencyMs = summary.avgMs,
+                    )
+                }
+                _uiState.update {
+                    it.copy(
+                        pingResults = flatResults,
+                        pingSummaries = summaries,
+                        isPinging = false,
+                    )
+                }
             } catch (e: CancellationException) {
                 _uiState.update { it.copy(isPinging = false) }
                 throw e
             }
         }
+    }
+
+    fun startLanScan() {
+        if (!isOnLocalNetwork.value) {
+            postMessage("اتصل بشبكة الواي فاي المحلية أولًا لبدء فحص الشبكة.")
+            _uiState.update {
+                it.copy(lanScanError = "الهاتف غير متصل بشبكة واي فاي محلية.")
+            }
+            return
+        }
+        lanScanJob?.cancel()
+        lanScanJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isScanningLan = true,
+                    lanScanError = null,
+                    lanScanState = LanScanState(subnet = it.lanScanState.subnet, scanned = 0, total = 254),
+                )
+            }
+            try {
+                val finalState = LanScanner.discoverSubnet(
+                    gatewayIp = _uiState.value.connectionSettings.gatewayIp,
+                    onProgress = { progress ->
+                        _uiState.update { it.copy(lanScanState = progress) }
+                    },
+                )
+                _uiState.update {
+                    it.copy(
+                        lanScanState = finalState,
+                        isScanningLan = false,
+                    )
+                }
+                postMessage("اكتمل فحص الشبكة: تم اكتشاف ${finalState.hosts.size} جهاز نشط.")
+            } catch (e: CancellationException) {
+                _uiState.update { it.copy(isScanningLan = false) }
+                throw e
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isScanningLan = false,
+                        lanScanError = e.message ?: "تعذر إكمال فحص الشبكة المحلية.",
+                    )
+                }
+            }
+        }
+    }
+
+    fun cancelLanScan() {
+        lanScanJob?.cancel()
+        lanScanJob = null
+        _uiState.update { it.copy(isScanningLan = false) }
+    }
+
+    fun runPortScan(host: String) {
+        val cleanHost = host.trim()
+        if (!NetworkValidators.isPrivateLanIpv4(cleanHost)) {
+            postMessage("فحص المنافذ متاح لعناوين الشبكة المحلية الخاصة فقط.")
+            return
+        }
+        portScanJob?.cancel()
+        portScanJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    portScanHost = cleanHost,
+                    portScanResults = emptyList(),
+                    isScanningPorts = true,
+                    portScanError = null,
+                )
+            }
+            try {
+                val results = LanScanner.scanPorts(cleanHost)
+                _uiState.update {
+                    it.copy(
+                        portScanResults = results,
+                        isScanningPorts = false,
+                    )
+                }
+            } catch (e: CancellationException) {
+                _uiState.update { it.copy(isScanningPorts = false) }
+                throw e
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isScanningPorts = false,
+                        portScanError = e.message ?: "تعذر فحص المنافذ.",
+                    )
+                }
+            }
+        }
+    }
+
+    fun clearPortScan() {
+        portScanJob?.cancel()
+        portScanJob = null
+        _uiState.update {
+            it.copy(
+                portScanHost = null,
+                portScanResults = emptyList(),
+                isScanningPorts = false,
+                portScanError = null,
+            )
+        }
+    }
+
+    override fun onCleared() {
+        lanScanJob?.cancel()
+        portScanJob?.cancel()
+        pingJob?.cancel()
+        super.onCleared()
     }
 
     fun resolveDisplayName(device: ConnectedDevice): String {

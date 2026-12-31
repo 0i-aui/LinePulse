@@ -1,7 +1,6 @@
 package com.ahmedsameh.routerh188a.ui.tabs
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -29,6 +28,7 @@ import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Router
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SignalCellularAlt
 import androidx.compose.material.icons.rounded.Speed
@@ -37,7 +37,6 @@ import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -50,6 +49,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -71,10 +71,13 @@ import com.ahmedsameh.routerh188a.ui.SectionStateLabels
 import com.ahmedsameh.routerh188a.ui.components.AlertBanner
 import com.ahmedsameh.routerh188a.ui.components.ElevatedSectionCard
 import com.ahmedsameh.routerh188a.ui.components.InfoRow
+import com.ahmedsameh.routerh188a.ui.components.OverviewSkeleton
 import com.ahmedsameh.routerh188a.ui.components.QuickActionTile
 import com.ahmedsameh.routerh188a.ui.components.SpeedGaugeCard
 import com.ahmedsameh.routerh188a.ui.components.StatusPill
+import com.ahmedsameh.routerh188a.ui.components.UtilizationBar
 import com.ahmedsameh.routerh188a.ui.components.copySensitiveToClipboard
+import com.ahmedsameh.routerh188a.ui.components.formatClockTime
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -86,6 +89,7 @@ fun OverviewTab(
     hideSensitiveInfo: Boolean,
     showMobileDataWarning: Boolean,
     writesEnabled: Boolean = false,
+    lastUpdatedTimeMs: Long? = null,
     onCopiedMessage: (String) -> Unit,
     onRetry: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -107,7 +111,7 @@ fun OverviewTab(
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         if (showMobileDataWarning) {
-            item(key = "mobile_data_warning") {
+            item(key = "mobile_data_warning", contentType = "banner") {
                 AlertBanner(
                     icon = Icons.Rounded.WifiOff,
                     title = "الهاتف غير متصل بالواي فاي",
@@ -119,7 +123,7 @@ fun OverviewTab(
         }
 
         if (loadError != null) {
-            item(key = "load_error") {
+            item(key = "load_error", contentType = "error") {
                 Surface(
                     shape = MaterialTheme.shapes.large,
                     color = MaterialTheme.colorScheme.errorContainer,
@@ -191,23 +195,8 @@ fun OverviewTab(
         }
 
         if (snapshot == null && isLoading) {
-            item(key = "loading_state") {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 72.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        CircularProgressIndicator(strokeWidth = 3.dp)
-                        Spacer(Modifier.height(14.dp))
-                        Text(
-                            text = "جارٍ قراءة بيانات الراوتر…",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
+            item(key = "loading_state", contentType = "skeleton") {
+                OverviewSkeleton()
             }
             return@LazyColumn
         }
@@ -224,7 +213,7 @@ fun OverviewTab(
         val timeoutMessage = data.sectionErrors[ZteH188aClient.TIMEOUT_SECTION_KEY]
 
         if (data.sectionErrors.isNotEmpty() || unknownKeys.isNotEmpty()) {
-            item(key = "partial_errors") {
+            item(key = "partial_errors", contentType = "banner") {
                 AlertBanner(
                     icon = Icons.Rounded.Warning,
                     title = if (timeoutMessage != null) "انتهت مهلة القراءة جزئيًا" else "تحميل جزئي للبيانات",
@@ -249,11 +238,12 @@ fun OverviewTab(
         }
 
         // HERO ROUTER STATUS CARD
-        item(key = "hero_status") {
+        item(key = "hero_status", contentType = "hero") {
             RouterHeroCard(
                 snapshot = data,
                 hideSensitiveInfo = hideSensitiveInfo,
                 isStale = loadError != null,
+                lastUpdatedTimeMs = lastUpdatedTimeMs,
                 onCopyWanIp = {
                     copySensitiveToClipboard(context, "WAN IP", data.status.wanIp)
                     onCopiedMessage("تم نسخ WAN IP (كمحتوى حساس)")
@@ -262,7 +252,7 @@ fun OverviewTab(
         }
 
         // QUICK ACTIONS ROW
-        item(key = "quick_actions") {
+        item(key = "quick_actions", contentType = "quick_actions") {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -292,7 +282,7 @@ fun OverviewTab(
         }
 
         // DUAL SPEED GAUGES
-        item(key = "speed_gauges") {
+        item(key = "speed_gauges", contentType = "speed_gauges") {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -319,7 +309,7 @@ fun OverviewTab(
         }
 
         // DSL LINE (raw values as reported by the router; no invented scoring)
-        item(key = "dsl_line") {
+        item(key = "dsl_line", contentType = "section_card") {
             ElevatedSectionCard(
                 title = "خط الإنترنت",
                 icon = Icons.Rounded.Speed,
@@ -361,6 +351,30 @@ fun OverviewTab(
                     "${if (data.dsl.hasMaxDownstreamRate) data.dsl.maxDownstreamMbps else absent} / ${if (data.dsl.hasMaxUpstreamRate) data.dsl.maxUpstreamMbps else absent} Mb/s",
                     ltrValue = true,
                 )
+                val showDownUtil = data.dsl.hasDownstreamRate && data.dsl.hasMaxDownstreamRate && data.dsl.maxDownstreamMbps > 0.0
+                val showUpUtil = data.dsl.hasUpstreamRate && data.dsl.hasMaxUpstreamRate && data.dsl.maxUpstreamMbps > 0.0
+                if (showDownUtil || showUpUtil) {
+                    Spacer(Modifier.height(8.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (showDownUtil) {
+                            UtilizationBar(
+                                label = "نسبة سرعة التنزيل من الأقصى",
+                                currentMbps = data.dsl.downstreamMbps,
+                                maxMbps = data.dsl.maxDownstreamMbps,
+                                accentColor = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                        if (showUpUtil) {
+                            UtilizationBar(
+                                label = "نسبة سرعة الرفع من الأقصى",
+                                currentMbps = data.dsl.upstreamMbps,
+                                maxMbps = data.dsl.maxUpstreamMbps,
+                                accentColor = MaterialTheme.colorScheme.secondary,
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                }
                 InfoRow(
                     "SNR التنزيل",
                     SectionStateLabels.formatDslDb(
@@ -408,7 +422,7 @@ fun OverviewTab(
         }
 
         // NETWORK SUMMARY & USAGE
-        item(key = "network_summary") {
+        item(key = "network_summary", contentType = "section_card") {
             ElevatedSectionCard(
                 title = "ملخص الشبكة",
                 icon = Icons.Rounded.DataUsage,
@@ -457,8 +471,52 @@ fun OverviewTab(
             }
         }
 
+        // FIREWALL STATUS (HAR-verified read-only: firewall_homepage_lua.lua)
+        data.firewall?.let { fw ->
+            item(key = "firewall_status", contentType = "section_card") {
+                val levelLabel = when (fw.level.lowercase(java.util.Locale.US)) {
+                    "high" -> "مرتفع (High)"
+                    "middle", "medium" -> "متوسط (Middle)"
+                    "low" -> "منخفض (Low)"
+                    else -> fw.level
+                }
+                val antiAttackText = when (fw.antiAttackEnabled) {
+                    true -> "مفعّل"
+                    false -> "معطّل"
+                    null -> RouterSnapshot.ABSENT_VALUE
+                }
+                ElevatedSectionCard(
+                    title = "جدار الحماية (Firewall)",
+                    icon = Icons.Rounded.Security,
+                    trailing = {
+                        StatusPill(
+                            text = antiAttackText,
+                            containerColor = when (fw.antiAttackEnabled) {
+                                true -> MaterialTheme.colorScheme.tertiaryContainer
+                                false -> ext.warningContainer
+                                null -> MaterialTheme.colorScheme.surfaceContainerHigh
+                            },
+                            contentColor = when (fw.antiAttackEnabled) {
+                                true -> MaterialTheme.colorScheme.onTertiaryContainer
+                                false -> ext.onWarningContainer
+                                null -> MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            dotColor = when (fw.antiAttackEnabled) {
+                                true -> ext.onlineDot
+                                false -> ext.warning
+                                null -> null
+                            },
+                        )
+                    },
+                ) {
+                    InfoRow("مستوى الحماية", levelLabel, ltrValue = false)
+                    InfoRow("الحماية من الهجمات (AntiAttack)", antiAttackText, ltrValue = false)
+                }
+            }
+        }
+
         // HARDWARE INFO
-        item(key = "hardware_info") {
+        item(key = "hardware_info", contentType = "section_card") {
             ElevatedSectionCard(
                 title = "معلومات الجهاز",
                 icon = Icons.Rounded.Router,
@@ -477,10 +535,15 @@ private fun RouterHeroCard(
     snapshot: RouterSnapshot,
     hideSensitiveInfo: Boolean,
     isStale: Boolean,
+    lastUpdatedTimeMs: Long?,
     onCopyWanIp: () -> Unit,
 ) {
     val ext = LocalRouterColors.current
     val wanDisplay = if (hideSensitiveInfo) snapshot.status.wanIpMasked else snapshot.status.wanIp
+    val heroAccent = ext.heroAccent
+    val formattedLastUpdated = remember(lastUpdatedTimeMs) {
+        lastUpdatedTimeMs?.let { formatClockTime(it) }
+    }
 
     Box(
         modifier = Modifier
@@ -490,21 +553,24 @@ private fun RouterHeroCard(
                 Brush.linearGradient(
                     colors = listOf(ext.heroStart, ext.heroEnd),
                 ),
-            ),
+            )
+            .drawWithCache {
+                val origin = Offset(size.width * 0.14f, size.height * 0.5f)
+                val arcColor = heroAccent.copy(alpha = 0.13f)
+                val stroke = Stroke(width = 1.5.dp.toPx())
+                val radii = floatArrayOf(42.dp.toPx(), 74.dp.toPx(), 108.dp.toPx(), 144.dp.toPx())
+                onDrawBehind {
+                    for (r in radii) {
+                        drawCircle(
+                            color = arcColor,
+                            radius = r,
+                            center = origin,
+                            style = stroke,
+                        )
+                    }
+                }
+            },
     ) {
-        // Subtle atmospheric signal arcs drawn in background Canvas
-        Canvas(modifier = Modifier.matchParentSize()) {
-            val origin = Offset(size.width * 0.14f, size.height * 0.5f)
-            val arcColor = ext.heroAccent.copy(alpha = 0.13f)
-            listOf(42.dp, 74.dp, 108.dp, 144.dp).forEach { r ->
-                drawCircle(
-                    color = arcColor,
-                    radius = r.toPx(),
-                    center = origin,
-                    style = Stroke(width = 1.5.dp.toPx()),
-                )
-            }
-        }
 
         Column(modifier = Modifier.padding(18.dp)) {
             Row(
@@ -625,6 +691,29 @@ private fun RouterHeroCard(
                                 modifier = Modifier.size(18.dp),
                             )
                         }
+                    }
+                }
+            }
+            if (formattedLastUpdated != null) {
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "آخر تحديث ",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White.copy(alpha = 0.65f),
+                    )
+                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                        Text(
+                            text = formattedLastUpdated,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = JetBrainsMonoFontFamily,
+                            ),
+                            color = Color.White.copy(alpha = 0.78f),
+                        )
                     }
                 }
             }

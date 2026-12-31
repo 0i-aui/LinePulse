@@ -117,8 +117,9 @@ class ZteRouterSession(
 
     private val cleanBaseUrl: String = baseUrl.trim().trimEnd('/')
 
-    private val baseHost: String =
-        runCatching { URI(cleanBaseUrl).host.orEmpty() }.getOrDefault("")
+    private val baseUri: URI? = runCatching { URI(cleanBaseUrl) }.getOrNull()
+
+    private val baseHost: String = baseUri?.host.orEmpty()
 
     private val gatewayKey: String = normalizeGatewayKey(cleanBaseUrl)
 
@@ -138,6 +139,7 @@ class ZteRouterSession(
     fun invalidateSession() {
         loggedIn = false
         lastSessToken = null
+        rsaPublicKey = null
         cookies.clear()
     }
 
@@ -510,8 +512,7 @@ class ZteRouterSession(
         }.getOrNull() ?: return false
         val flat = ZteH188aParser.parseFlatParams(resp)
         val errId = flat["IF_ERRORID"]?.trim()
-            ?: Regex("""<IF_ERRORID>\s*([^<]+?)\s*</IF_ERRORID>""", RegexOption.IGNORE_CASE)
-                .find(resp)?.groupValues?.get(1)?.trim()
+            ?: DIRECT_ERROR_ID_REGEX.find(resp)?.groupValues?.get(1)?.trim()
         return errId == "0" || ZteH188aParser.extractReadError(resp) == null && resp.contains("SUCC", ignoreCase = true)
     }
 
@@ -650,7 +651,7 @@ class ZteRouterSession(
      * flags, names and the router error word: no values, tokens or addresses.
      */
     private fun diagnose(dataTag: String, view: String, body: String): String {
-        val routerError = Regex("""<IF_ERRORSTR>\s*([A-Za-z_]{1,40})\s*</IF_ERRORSTR>""")
+        val routerError = ERROR_STR_WORD_REGEX
             .find(body)?.groupValues?.get(1) ?: "none"
         fun page(text: String): String = when {
             text.isBlank() -> "empty"
@@ -683,7 +684,7 @@ class ZteRouterSession(
                 body
             }
             is ZteH188aParser.ActionResult.Error -> {
-                val errWord = Regex("""<IF_ERRORSTR>\s*([A-Za-z0-9_]{1,40})\s*</IF_ERRORSTR>""", RegexOption.IGNORE_CASE)
+                val errWord = ERROR_STR_DIAG_REGEX
                     .find(body)?.groupValues?.get(1) ?: "error"
                 recordDataDiag(dataTag, "error:$errWord", body)
                 throw IOException(readError.message)
@@ -950,6 +951,7 @@ class ZteRouterSession(
     }
 
     private fun openConnection(path: String, method: String): HttpURLConnection {
+        require(path.startsWith("/")) { "Invalid router path." }
         val url = URL("$cleanBaseUrl$path")
         val conn = url.openConnection() as HttpURLConnection
         conn.requestMethod = method
@@ -1048,9 +1050,9 @@ class ZteRouterSession(
                         "أرسل الراوتر إعادة توجيه غير متوقعة (HTTP $code). قد تكون الجلسة انتهت.",
                     )
                 }
-                val resolved = runCatching { URI(cleanBaseUrl).resolve(location) }.getOrNull()
+                val resolved = baseUri?.let { runCatching { it.resolve(location) }.getOrNull() }
+                    ?: runCatching { URI(cleanBaseUrl).resolve(location) }.getOrNull()
                     ?: throw IOException("أرسل الراوتر رابط إعادة توجيه غير صالح (HTTP $code).")
-                val baseUri = runCatching { URI(cleanBaseUrl) }.getOrNull()
                 val sameHost = resolved.host.equals(baseUri?.host, ignoreCase = true)
                 val sameScheme = resolved.scheme.equals(baseUri?.scheme, ignoreCase = true)
                 val samePort = effectivePort(resolved) == effectivePort(baseUri)
@@ -1066,7 +1068,11 @@ class ZteRouterSession(
             }
 
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val body = stream?.use { readBoundedUtf8(it, MAX_RESPONSE_BYTES) }.orEmpty()
+            val sizeHint = conn.contentLengthLong
+                .takeIf { it in 1..MAX_BUFFER_PREALLOC_BYTES.toLong() }
+                ?.toInt()
+                ?: DEFAULT_BUFFER_SIZE_BYTES
+            val body = stream?.use { readBoundedUtf8(it, MAX_RESPONSE_BYTES, sizeHint) }.orEmpty()
             if (code == 404 && allowNotFound) {
                 return code to body
             }
@@ -1092,9 +1098,13 @@ class ZteRouterSession(
         }
     }
 
-    private fun readBoundedUtf8(stream: java.io.InputStream, maxBytes: Int): String {
-        val buffer = ByteArray(8 * 1024)
-        val out = ByteArrayOutputStream()
+    private fun readBoundedUtf8(
+        stream: java.io.InputStream,
+        maxBytes: Int,
+        initialCapacity: Int = DEFAULT_BUFFER_SIZE_BYTES,
+    ): String {
+        val buffer = ByteArray(DEFAULT_BUFFER_SIZE_BYTES)
+        val out = ByteArrayOutputStream(initialCapacity.coerceIn(DEFAULT_BUFFER_SIZE_BYTES, MAX_BUFFER_PREALLOC_BYTES))
         var total = 0
         while (true) {
             val read = stream.read(buffer)
@@ -1182,9 +1192,20 @@ class ZteRouterSession(
             "Frm_Username", "menuView", "logout", "SessionTimeout", "location.",
             "skipWizard", "wizard", "changepwd", "preempt", "another user", "404",
         )
+        private val DIRECT_ERROR_ID_REGEX = Regex(
+            """<IF_ERRORID>\s*([^<]+?)\s*</IF_ERRORID>""",
+            RegexOption.IGNORE_CASE,
+        )
+        private val ERROR_STR_WORD_REGEX = Regex("""<IF_ERRORSTR>\s*([A-Za-z_]{1,40})\s*</IF_ERRORSTR>""")
+        private val ERROR_STR_DIAG_REGEX = Regex(
+            """<IF_ERRORSTR>\s*([A-Za-z0-9_]{1,40})\s*</IF_ERRORSTR>""",
+            RegexOption.IGNORE_CASE,
+        )
         private const val CONNECT_TIMEOUT_MS = 5_000
         private const val READ_TIMEOUT_MS = 10_000
         private const val MAX_RESPONSE_BYTES = 2 * 1024 * 1024
+        private const val DEFAULT_BUFFER_SIZE_BYTES = 8 * 1024
+        private const val MAX_BUFFER_PREALLOC_BYTES = 256 * 1024
         private const val MAX_REDIRECTS = 2
         private const val MAX_GATE_SKIP_STEPS = 2
 
