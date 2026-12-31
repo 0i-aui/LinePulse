@@ -13,9 +13,9 @@ import java.io.IOException
  * browser capture. See ZteRouterSession for transport/session rules and
  * docs/COMPATIBILITY.md for what is/isn't proven.
  *
- * Beta policy (0.8.0-beta2): read-only. Firmware gate first — a missing
- * or different SoftwareVer/HardwareVer means "unsupported", and writes
- * stay disabled until the owner confirms them on the real router.
+ * Read-only policy (0.9.0): read-only for router configuration. Firmware gate
+ * first — a missing or different SoftwareVer/HardwareVer means "unsupported",
+ * and router writes stay disabled until verified on the real router.
  */
 class ZteH188aClient(
     private val gatewayIp: String,

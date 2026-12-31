@@ -4,7 +4,7 @@ package com.ahmedsameh.routerh188a.data
  * Boundary between the UI and the router.
  *
  * Implementations:
- *  * - [ZteH188aClient]: real HTTP client for Vodafone ZTE ZXHN H188A (H188A V2.1.1P9N3_VDF).
+ * - [ZteH188aClient]: real HTTPS client for Vodafone ZTE ZXHN H188A (H188A V2.1.1P9N3_VDF).
  *
  * Security rules:
  * - Router credentials must never be committed, logged, sent in plaintext, or sent to external hosts.
@@ -13,7 +13,7 @@ package com.ahmedsameh.routerh188a.data
  */
 interface RouterClient {
     /**
-     * False in the 0.8.0-beta2 read-only build. When false, every write
+     * False in the 0.9.0 read-only build. When false, every write
      * method must fail closed with an honest Arabic message instead of
      * touching the router.
      */

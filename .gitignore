@@ -12,7 +12,23 @@ captures/
 *.aab
 .DS_Store
 .kotlin/
+*.log
+
+# Secrets, signing material, and environment files
 *.keystore
 *.jks
 *.p12
+*.pfx
+*.pem
+*.key
+.env
+.env.*
+secrets.properties
+signing.properties
+google-services.json
+
+# Network captures, router dumps, and AI Studio artifacts
 *.har
+*.pcap
+*.pcapng
+public/assets/aistudio/
