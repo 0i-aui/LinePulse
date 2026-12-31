@@ -259,6 +259,8 @@ class FakeRouterServerTest {
         extraHeaders: Map<String, String> = emptyMap(),
     ): FakeResponse = FakeResponse(body, contentType, extraHeaders)
 
+    @Volatile private var viewPagesMentionPasswordField = false
+
     private fun handle(req: FakeRequest): FakeResponse {
         totalRequests.incrementAndGet()
         return try {
@@ -328,6 +330,14 @@ class FakeRouterServerTest {
                     respond(body)
                 }
                 type == "menuView" -> {
+                    if (viewPagesMentionPasswordField) {
+                        viewsOpened.add(tag)
+                        requestSequence.add("menuView:$tag")
+                        return respond(
+                            "<html><input id=\"Frm_Password\"></html>",
+                            "text/html; charset=utf-8",
+                        )
+                    }
                     if (tag == expireFirstViewTag && !expiredViewOnce) {
                         expiredViewOnce = true
                         requestSequence.add("menuView:$tag:EXPIRED")
@@ -515,11 +525,12 @@ class FakeRouterServerTest {
     }
 
     @Test
-    fun expiredMenuView_reloginAndRetryOnce() = runBlocking {
+    fun expiredLookingMenuView_withValidData_needsNoRelogin() = runBlocking {
         expireFirstViewTag = "dslWanStatus"
         val snap = client().snapshot()
         assertEquals("FakeHome", snap.wifi.ssid)
-        assertEquals(2, loginPosts.get())
+        // The data response is authoritative: valid data means the session is alive.
+        assertEquals(1, loginPosts.get())
     }
 
     @Test
@@ -869,6 +880,28 @@ class FakeRouterServerTest {
         val msg = res.exceptionOrNull()!!.message.orEmpty()
         assertTrue("Expected failed keys in brackets, got: $msg", msg.contains("[dsl, wifi_status, devices, dns]"))
         assertEquals(2, loginPosts.get())
+    }
+
+    @Test
+    fun viewPageContainingPasswordField_doesNotHideValidData() = runBlocking {
+        viewPagesMentionPasswordField = true
+        val snapshot = client().snapshot()
+        assertTrue(snapshot.sectionErrors.toString(), snapshot.sectionErrors.isEmpty())
+        assertEquals(1, loginPosts.get())
+    }
+
+    @Test
+    fun rejectedReads_reportDiagnosticWithoutSecrets() = runBlocking {
+        val timeoutBody = "<ajax_response_xml_root>" +
+            "<IF_ERRORSTR>SessionTimeout</IF_ERRORSTR></ajax_response_xml_root>"
+        customMenuDataResponses = listOf(
+            "dsl_interface_status_lua.lua", "wlan_status_lua.lua",
+            "dhcp4s_dhcphostinfo_m.lua", "dhcp4s_dhcpbasiccfg_lua.lua",
+        ).associateWith { timeoutBody }
+        val message = runCatching { client().snapshot() }.exceptionOrNull()?.message.orEmpty()
+        assertTrue(message, message.contains("[d2 dsl_interface_status"))
+        assertTrue(message, message.contains("err=SessionTimeout"))
+        assertTrue(message, !message.contains(correctPassword) && !message.contains(preLoginToken))
     }
 
     @Test
