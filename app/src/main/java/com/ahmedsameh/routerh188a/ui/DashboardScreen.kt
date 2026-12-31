@@ -1,7 +1,5 @@
 package com.ahmedsameh.routerh188a.ui
 
-import androidx.compose.animation.Crossfade
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -371,13 +369,8 @@ fun RouterDashboard(
                                     .widthIn(max = 840.dp)
                                     .fillMaxSize(),
                             ) {
-                                Crossfade(
-                                    targetState = uiState.selectedTab,
-                                    animationSpec = tween(durationMillis = 180),
-                                    label = "router_tab_crossfade",
-                                ) { tab ->
-                                    when (tab) {
-                                        RouterTab.OVERVIEW -> OverviewTab(
+                                when (uiState.selectedTab) {
+                                    RouterTab.OVERVIEW -> OverviewTab(
                                             snapshot = uiState.snapshot,
                                             listState = overviewListState,
                                             isLoading = uiState.isLoading,
@@ -493,7 +486,6 @@ fun RouterDashboard(
                                             routerFirmware = uiState.snapshot?.status?.firmware,
                                         )
                                     }
-                                }
                             }
                         }
                     }
