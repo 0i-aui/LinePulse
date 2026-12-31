@@ -1,0 +1,52 @@
+name: Bug Report
+description: Report a crash, parsing error, or UI issue in LinePulse
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        > **Privacy Warning / تحذير خصوصية:** Never attach router passwords, Wi-Fi passphrases, raw `.har` / `.pcap` captures, session tokens, cookies, MAC addresses, serial numbers, WAN IPs, or personal SSIDs.
+  - type: input
+    id: app_version
+    attributes:
+      label: App Version
+      placeholder: v0.9.0 (12)
+    validations:
+      required: true
+  - type: input
+    id: firmware
+    attributes:
+      label: Router Firmware & Hardware Version
+      placeholder: H188A V2.1.1P9N3_VDF (Hardware V2.1.1)
+    validations:
+      required: true
+  - type: input
+    id: android_version
+    attributes:
+      label: Android Version / Device
+      placeholder: Android 14 / Pixel 8
+    validations:
+      required: false
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the issue and steps to reproduce it.
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Sanitized Diagnostics Report (Optional)
+      description: Paste the output of the in-app «نسخ التشخيص» button (names only, no secrets or device identifiers).
+      render: text
+    validations:
+      required: false
+  - type: checkboxes
+    id: privacy_check
+    attributes:
+      label: Privacy Checklist
+      options:
+        - label: I confirm this report contains no passwords, tokens, cookies, HAR files, MACs, serial numbers, or personal IPs/SSIDs.
+          required: true

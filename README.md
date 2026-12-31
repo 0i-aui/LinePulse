@@ -14,7 +14,7 @@
     <a href="https://github.com/0i-aui/LinePulse/actions/workflows/ci.yml"><img src="https://github.com/0i-aui/LinePulse/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
     <a href="https://github.com/0i-aui/LinePulse/releases/latest"><img src="https://img.shields.io/github/v/release/0i-aui/LinePulse?color=0F766E&label=release" alt="Latest Release" /></a>
     <img src="https://img.shields.io/badge/Android-8.0%2B%20(API%2026%E2%80%9335)-3DDC84?logo=android&logoColor=white" alt="Android 8.0+" />
-    <img src="https://img.shields.io/badge/Kotlin-2.0.21-7F52FF?logo=kotlin&logoColor=white" alt="Kotlin 2.0.21" />
+    <img src="https://img.shields.io/badge/Kotlin-2.2.21-7F52FF?logo=kotlin&logoColor=white" alt="Kotlin 2.2.21" />
     <img src="https://img.shields.io/badge/Compose-Material%203-4285F4?logo=jetpackcompose&logoColor=white" alt="Jetpack Compose Material 3" />
     <img src="https://img.shields.io/badge/TLS-HTTPS%20%2B%20TOFU%20Pinning-0EA5E9" alt="HTTPS + TOFU Pinning" />
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-lightgrey" alt="MIT License" /></a>
@@ -159,6 +159,7 @@ Tags without `beta`, `alpha`, or `rc` are published as the **Latest** stable rel
 
 ## Compatibility & Contributing
 
+- Contribution guide: [`CONTRIBUTING.md`](CONTRIBUTING.md)
 - Hardware/firmware evidence matrix: [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md)
 - Vulnerability reporting & APK verification: [`SECURITY.md`](SECURITY.md)
 - When filing issues, use the app's **«نسخ التشخيص»** button and **never** attach raw `.har` files, passwords, tokens, cookies, MAC addresses, serial numbers, or personal SSIDs.
