@@ -201,7 +201,8 @@ class ZteH188aClient(
                         wifiXml = section("wifi_status") {
                             fetchWithFallbacks(
                                 listOf(
-                                    "wlanBasic" to "wlan_status_lua.lua",
+                                    "localNetStatus" to "wlan_status_lua.lua",
+                                    "wlanBasic" to "wlan_sssidconf_lua.lua",
                                     "wlanBasic" to "wlan_wlansssidconf_lua.lua",
                                     "wlanBasic" to "wlan_wlanssidconf_lua.lua",
                                     "wlanConfig" to "wlan_status_lua.lua",
@@ -223,7 +224,7 @@ class ZteH188aClient(
                         devicesXml = section("devices") {
                             fetchWithFallbacks(
                                 listOf(
-                                    "localNetStatus" to "dhcp4s_dhcphostinfo_m.lua",
+                                    "lanMgrIpv4" to "dhcp4s_dhcphostinfo_m.lua",
                                     "localNetStatus" to "accessdev_ssiddev_lua.lua",
                                     "localNetStatus" to "accessdev_landevs_lua.lua",
                                     "homePage" to "accessdev_homepage_lua.lua",
