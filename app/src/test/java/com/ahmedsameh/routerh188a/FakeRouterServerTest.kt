@@ -100,6 +100,8 @@ class FakeRouterServerTest {
     @Volatile private var notFoundViewTags: Set<String> = emptySet()
     @Volatile private var discoveredMenuTreeIds: List<String> = emptyList()
     @Volatile private var customMenuViewHtml: Map<String, String> = emptyMap()
+    @Volatile private var enforceStrictViewBinding = false
+    @Volatile private var lastOpenedViewTag: String? = null
     private var expiredOnce = false
     private var expiredViewOnce = false
 
@@ -432,6 +434,7 @@ class FakeRouterServerTest {
                         )
                     }
                     viewsOpened.add(tag)
+                    lastOpenedViewTag = tag
                     requestSequence.add("menuView:$tag")
                     customMenuViewHtml[tag]?.let { custom ->
                         return respond(custom, "text/html; charset=utf-8")
@@ -453,6 +456,22 @@ class FakeRouterServerTest {
 
     private fun handleMenuDataGet(req: FakeRequest, tag: String): FakeResponse {
         requestSequence.add("menuData:$tag")
+        if (enforceStrictViewBinding) {
+            val allowedView = when (tag) {
+                "dsl_interface_status_lua.lua" -> "dslWanStatus"
+                "wan_dsluser_config_lua.lua" -> "wan_dsluser_config"
+                "wlan_status_lua.lua" -> "localNetStatus"
+                "wlan_basiconoff_lua.lua" -> "wlanBasic"
+                "dhcp4s_dhcphostinfo_m.lua" -> "lanMgrIpv4"
+                "dhcp4s_dhcpbasiccfg_lua.lua" -> "lanMgrIpv4"
+                else -> null
+            }
+            if (allowedView != null && lastOpenedViewTag != allowedView) {
+                return respond(
+                    "<ajax_response_xml_root><IF_ERRORID>-1</IF_ERRORID><IF_ERRORSTR>SessionTimeout</IF_ERRORSTR></ajax_response_xml_root>",
+                )
+            }
+        }
         if (requireWebUiLoginSequence) {
             val cookieHeader = req.headers["cookie"].orEmpty()
             val refererHeader = req.headers["referer"].orEmpty()
@@ -571,8 +590,9 @@ class FakeRouterServerTest {
         val expectedPairs = listOf(
             "menuView:dslWanStatus" to "menuData:dsl_interface_status_lua.lua",
             "menuView:wan_dsluser_config" to "menuData:wan_dsluser_config_lua.lua",
-            "menuView:wlanBasic" to "menuData:wlan_status_lua.lua",
-            "menuView:localNetStatus" to "menuData:dhcp4s_dhcphostinfo_m.lua",
+            "menuView:localNetStatus" to "menuData:wlan_status_lua.lua",
+            "menuView:wlanBasic" to "menuData:wlan_basiconoff_lua.lua",
+            "menuView:lanMgrIpv4" to "menuData:dhcp4s_dhcphostinfo_m.lua",
             "menuView:lanMgrIpv4" to "menuData:dhcp4s_dhcpbasiccfg_lua.lua",
         )
         for ((viewEntry, dataEntry) in expectedPairs) {
@@ -1288,12 +1308,30 @@ class FakeRouterServerTest {
 
     @Test
     fun fallbackDiscovery_whenPrimaryView404_usesDiscoveredFallbackView() = runBlocking {
-        notFoundViewTags = setOf("wlanBasic")
-        discoveredMenuTreeIds = listOf("homePage", "dslWanStatus", "wan_dsluser_config", "wlanConfig", "localNetStatus", "lanMgrIpv4")
+        notFoundViewTags = setOf("localNetStatus")
+        discoveredMenuTreeIds = listOf("homePage", "dslWanStatus", "wan_dsluser_config", "wlanConfig", "wlanBasic", "lanMgrIpv4")
+        val timeoutBody = "<ajax_response_xml_root><IF_ERRORSTR>SessionTimeout</IF_ERRORSTR></ajax_response_xml_root>"
+        customMenuDataResponses = mapOf(
+            "wlan_sssidconf_lua.lua" to timeoutBody,
+            "wlan_wlansssidconf_lua.lua" to timeoutBody,
+            "wlan_wlanssidconf_lua.lua" to timeoutBody,
+        )
         val snap = client().snapshot()
         assertEquals(1, loginPosts.get())
         assertEquals(com.ahmedsameh.routerh188a.data.SectionState.LOADED, snap.sectionState("wifi_status"))
         assertEquals("FakeHome", snap.wifi.ssid)
+    }
+
+    @Test
+    fun strictViewBinding_matchesRealRouterHar_loadsAllSectionsZeroSessionTimeouts() = runBlocking {
+        enforceStrictViewBinding = true
+        val snap = client().snapshot()
+        assertEquals(1, loginPosts.get())
+        assertTrue("Expected no section errors, got: ${snap.sectionErrors}", snap.sectionErrors.isEmpty())
+        assertEquals("FakeHome", snap.wifi.ssid)
+        assertEquals(1, snap.devices.size)
+        assertEquals("1.1.1.1", snap.primaryDns)
+        assertEquals(51.2, snap.dsl.downstreamMbps, 0.001)
     }
 
     @Test
@@ -1302,7 +1340,7 @@ class FakeRouterServerTest {
         notFoundViewTags = setOf("lanMgrIpv4")
         discoveredMenuTreeIds = listOf("homePage", "dslWanStatus", "wan_dsluser_config", "wlanBasic", "localNetStatus")
         customMenuDataResponses = mapOf(
-            "dhcp4s_dhcphostinfo_m.lua" to "<ajax_response_xml_root><OBJ_ACCESSDEV_ID>" +
+            "accessdev_ssiddev_lua.lua" to "<ajax_response_xml_root><OBJ_ACCESSDEV_ID>" +
                 "<Instance><ParaName>HostName</ParaName><ParaValue>SecretLaptop</ParaValue>" +
                 "<ParaName>MACAddress</ParaName><ParaValue>AA:BB:CC:DD:EE:99</ParaValue>" +
                 "<ParaName>IPAddress</ParaName><ParaValue>192.168.1.20</ParaValue></Instance>" +
