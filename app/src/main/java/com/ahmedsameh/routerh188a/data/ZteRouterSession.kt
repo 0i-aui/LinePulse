@@ -204,6 +204,13 @@ class ZteRouterSession(
 
     /** Field names (never values) of the last login response, for diagnose(). */
     @Volatile private var lastLoginShape = "-"
+    @Volatile private var lastHomeShape = "-"
+
+    /** Length and known keywords of a page; never its content. */
+    private fun describePage(text: String): String {
+        val flags = PAGE_KEYWORDS.filter { text.contains(it, ignoreCase = true) }
+        return "${text.length}(${flags.joinToString("+")})"
+    }
 
     private fun loginLocked() {
         val password = passwordProvider()
@@ -271,7 +278,9 @@ class ZteRouterSession(
         }
         gatewayLockoutDeadlinesMs.remove(gatewayKey)
         authFailure = null
-        httpGet("/")
+        lastHomeShape = describePage(httpGet("/"))
+        // The web UI opens its home view before any other menu.
+        runCatching { fetchViewPage("homePage") }
         lastSessToken = newToken
         loggedIn = true
         loginGeneration++
@@ -341,8 +350,8 @@ class ZteRouterSession(
             text.trimStart().startsWith("{") -> "json"
             else -> "html"
         }
-        return "[d2 ${dataTag.substringBefore("_lua")} data=${page(body)}/${body.length} " +
-            "err=$routerError view=${page(view)}/${view.length} " +
+        return "[d3 ${dataTag.substringBefore("_lua")} data=${page(body)}/${body.length} " +
+            "err=$routerError home=$lastHomeShape view=${page(view)}:${describePage(view)} " +
             "cookies=${cookies.keys.sorted().joinToString("+")} login=$lastLoginShape]"
     }
 
@@ -452,7 +461,7 @@ class ZteRouterSession(
     }
 
     private fun fetchViewPage(viewTag: String): String =
-        httpGet("/?_type=menuView&_tag=$viewTag")
+        httpGet("/?_type=menuView&_tag=$viewTag&Menu3Location=0&_=${System.currentTimeMillis()}")
 
     private fun fetchViewToken(viewTag: String): String? =
         ZteH188aParser.extractSessionTmpToken(fetchViewPage(viewTag))
@@ -497,8 +506,13 @@ class ZteRouterSession(
 
     private fun httpGet(path: String, redirectDepth: Int = 0): String {
         val conn = openConnection(path, method = "GET")
-        conn.setRequestProperty("Accept", "application/xml, text/html, */*")
-        conn.setRequestProperty("X-Requested-With", "XMLHttpRequest")
+        if (path.contains("_type=")) {
+            conn.setRequestProperty("Accept", "application/xml, text/html, */*")
+            conn.setRequestProperty("X-Requested-With", "XMLHttpRequest")
+        } else {
+            // A real page load: the web UI does not send X-Requested-With here.
+            conn.setRequestProperty("Accept", "text/html,application/xhtml+xml,*/*;q=0.8")
+        }
         return execute(conn, isPost = false, redirectDepth = redirectDepth)
     }
 
@@ -536,6 +550,8 @@ class ZteRouterSession(
             }
         }
         conn.setRequestProperty("Referer", "$cleanBaseUrl/")
+        conn.setRequestProperty("User-Agent", BROWSER_USER_AGENT)
+        if (method == "POST") conn.setRequestProperty("Origin", cleanBaseUrl)
         attachCookies(conn)
         return conn
     }
@@ -731,6 +747,13 @@ class ZteRouterSession(
         value.none { it < ' ' || it == '\u007F' || it == ';' }
 
     companion object {
+        private const val BROWSER_USER_AGENT =
+            "Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 (KHTML, like Gecko) " +
+                "Chrome/120.0 Mobile Safari/537.36"
+        private val PAGE_KEYWORDS = listOf(
+            "Frm_Username", "menuView", "logout", "SessionTimeout", "location.",
+            "skipWizard", "wizard", "changepwd", "preempt", "another user", "404",
+        )
         private const val CONNECT_TIMEOUT_MS = 5_000
         private const val READ_TIMEOUT_MS = 10_000
         private const val MAX_RESPONSE_BYTES = 2 * 1024 * 1024
